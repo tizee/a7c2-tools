@@ -70,3 +70,16 @@ clang -std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -Wformat=2 -Wstrict-p
 LLVM_PROFILE_FILE="$work/run.profraw" "$work/compare"
 llvm-profdata merge -sparse "$work/run.profraw" -o "$work/run.profdata"
 llvm-cov report "$work/compare" -instr-profile="$work/run.profdata" "$work"/*.h
+
+cat > "$work/trust.h" <<'H'
+#define TRUST_MODE 2
+#define TRUST_OFFSET 512UL
+#define TRUST_COUNT 512UL
+static const unsigned char trust_before[512] = {0};
+static const unsigned char trust_after[512] = {0};
+H
+clang --target=aarch64-linux-gnu -fsyntax-only -std=c11 -Wall -Wextra -Werror \
+  -Wconversion -Wshadow -Wstrict-prototypes -DPATCH_MANIFEST=\"trust.h\" -I"$work" \
+  src/camera_api/trust_partition.c
+puts_ok="PASS: trust_partition.c strict aarch64-linux-gnu syntax and ABI assertions clean"
+printf '%s\n' "$puts_ok"

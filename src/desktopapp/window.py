@@ -63,6 +63,7 @@ class Window(W.QMainWindow):
         self.process = None
         self.demo = demo
         self.camera_operation = False
+        self._pending_trust_rollback = None
         self.setStyleSheet(STYLE)
         central = W.QWidget()
         central.setObjectName('content')
@@ -660,6 +661,8 @@ class Window(W.QMainWindow):
         note.setWordWrap(True);layout.addWidget(note)
         self.trust_install_button=self.button(layout,'通过 USB 安装机身公钥','firmware_trust_install',
             lambda:dict(workspace=self.work('trust-install')),primary=True)
+        self.trust_verify_button=self.button(layout,'断电重开后核对更新器（只读）','firmware_trust_verify',
+            lambda:dict(workspace=self.work('trust-verify'),source_workspace=self.trust_verify_source()))
         self.trust_restore_button=self.trust_restore_control(layout)
         self.config_group=W.QGroupBox('刷前写入配置');config=W.QVBoxLayout(self.config_group)
         self.config_fl23=W.QCheckBox('启用 FL2／FL3')
@@ -702,11 +705,12 @@ class Window(W.QMainWindow):
         self.launch('firmware_trust_restore',dict(workspace=self.work('trust-restore'),source_workspace=source))
 
     def remember_trust_install(self,result):
-        from .trustinstall import STATE
+        from .trustinstall import read_state
         previous=self.settings.get('trust_install_work','')
         try:
-            state=json.loads((Path(previous)/STATE).read_text(encoding='utf-8')) if previous else {}
-        except (OSError,ValueError):state={}
+            state=read_state(previous) if previous else {}
+        except (OSError,ValueError):
+            state={}
         if not state.get('backup_verified') or state.get('identity')!=result.get('identity'):
             self.settings['trust_install_work']=result['workspace']
 
@@ -715,25 +719,20 @@ class Window(W.QMainWindow):
             vertical=self.config_vertical.isChecked(),voice_cleanup=self.config_voice.isChecked())
 
     def refresh_trust_controls(self):
-        original=self.settings.get('trust_install_work','');origin=Path(original)
-        try:
-            from .trustinstall import STATE
-            state=json.loads((origin/STATE).read_text(encoding='utf-8')) if original else {}
-            restorable=state.get('mode')=='trust_install' and state.get('backup_verified',False)
-            latest=json.loads((Path(self.trust_verify_source())/STATE).read_text(encoding='utf-8')) if self.trust_verify_source() else {}
-        except (OSError,ValueError):state={};latest={};restorable=False
+        from .trustinstall import control_state
+        status=control_state(self.settings.get('trust_install_work',''),self.trust_verify_source())
         idle=self.process is None
         self.config_install_button.setEnabled(idle and any(widget.isChecked() for widget in
             (self.config_fl23,self.config_vertical,self.config_voice)))
-        restored=latest.get('mode')=='trust_restore' and latest.get('phase')in ('AWAITING_RELOAD','LOADED')
-        phase=latest.get('phase',state.get('phase'))
-        unknown=latest.get('write_attempted',state.get('write_attempted',False)) and phase not in ('AWAITING_RELOAD','LOADED')
-        self.trust_install_button.setEnabled(idle and not unknown)
+        self.trust_install_button.setEnabled(idle and status.can_install)
+        self.trust_verify_button.setEnabled(idle and status.can_verify)
         self.trust_restore_button.setEnabled(idle)
         if hasattr(self,'advanced_trust_restore_button'):self.advanced_trust_restore_button.setEnabled(idle)
-        self.trust_state.setText('上次授信尚未确认完成，请查看日志，不要重复安装。' if unknown else
-            '上次操作是恢复原厂授信，安装本工具生成的固件前需要重新授信。' if restored else
-            '已保留授信记录；需要时可再次安装公钥。恢复授信会恢复原厂公钥。' if restorable else '')
+        self.trust_state.setText(
+            '上次授信记录缺失或损坏，无法确认机身状态，请查看日志或从原始备份恢复，不要重复安装。' if status.latest_unreadable else
+            '上次授信尚未确认完成，请查看日志，不要重复安装。' if status.unknown else
+            '上次操作是恢复原厂授信，安装本工具生成的固件前需要重新授信。' if status.restored else
+            '已保留授信记录；需要时可再次安装公钥。恢复授信会恢复原厂公钥。' if status.restorable else '')
         if hasattr(self,'install_guide'):self.install_guide.refresh()
 
 
@@ -1143,10 +1142,16 @@ class Window(W.QMainWindow):
             except (ValueError,OSError) as exc:
                 W.QMessageBox.information(self,'请检查离线准备来源',str(exc));return
         if action in ('firmware_trust_install','firmware_trust_verify','firmware_trust_restore'):
-            from .trustinstall import validate_request
+            from .trustinstall import control_state, validate_request
+            if action=='firmware_trust_install':
+                trust_status=control_state(self.settings.get('trust_install_work',''),self.trust_verify_source())
+                if trust_status.unknown:
+                    W.QMessageBox.warning(self,'上次授信状态未确认',
+                        '上次授信记录未确认完成、缺失或损坏，已阻止重复安装。请先查看日志或从原始备份恢复授信。')
+                    return False
             try:validate_request(action,arguments)
             except (ValueError,OSError,KeyError) as exc:
-                W.QMessageBox.information(self,'请检查安装记录',str(exc));return
+                W.QMessageBox.information(self,'请检查安装记录',str(exc));return False
         if action=='ssh_verify_update' and not any(Path(arguments.get('workspace',''),n).is_file()for n in ('update.private.json','command.private.json')):
             W.QMessageBox.information(self,'尚无待核对的更新','请先完成本次 SSH 更新，再断电重开并核对。');return
         if action=='ssh_sound_custom':
@@ -1202,9 +1207,16 @@ class Window(W.QMainWindow):
         if action=='ssh_save_looks':self.settings['look_ssh_work']=arguments['workspace']
         if action=='ssh_restore_version':self.settings['factory_version_work']=arguments['workspace']
         if action=='usb_restore_version':self.settings['factory_usb_version_work']=arguments['workspace']
-        if action=='firmware_trust_install':
-            if not self.settings.get('trust_install_work'):self.settings['trust_install_work']=arguments['workspace']
+        self._pending_trust_rollback=None
         if action in ('firmware_trust_install','firmware_trust_restore'):
+            self._pending_trust_rollback=(
+                action,
+                arguments['workspace'],
+                self.settings.get('trust_install_work'),
+                self.settings.get('trust_latest_work'),
+            )
+            if action=='firmware_trust_install' and not self.settings.get('trust_install_work'):
+                self.settings['trust_install_work']=arguments['workspace']
             self.settings['trust_latest_work']=arguments['workspace']
         if action in ('sound_import','sound_generate','sound_volume'):self.stop_sound_preview()
         if action=='direct_looks_import':self.settings['look_direct_work']=arguments['workspace']
@@ -1279,6 +1291,14 @@ class Window(W.QMainWindow):
         status=json.loads(path.read_text(encoding='utf-8'))if path.exists()else{}
         success=code==0 and status.get('phase')=='SUCCEEDED'
         action=status.get('action');result=status.get('result',{})
+        pending_trust=self._pending_trust_rollback
+        self._pending_trust_rollback=None
+        if not success and pending_trust is not None:
+            pending_action,pending_ws,prev_install,prev_latest=pending_trust
+            if pending_action==action and not Path(pending_ws).exists():
+                for key,previous in (('trust_install_work',prev_install),('trust_latest_work',prev_latest)):
+                    if previous is None:self.settings.pop(key,None)
+                    else:self.settings[key]=previous
         if success and action in ('usb_prepare','connect'):self.settings['connection_verified']=True
         if success and action=='firmware_trust_verify':self.settings['trust_latest_work']=result['workspace']
         if success and action=='firmware_trust_install':self.remember_trust_install(result)

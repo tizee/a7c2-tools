@@ -14,21 +14,23 @@ static i64 sc(i64 n,i64 a,i64 b,i64 c,i64 d,i64 e,i64 f){
 #endif
 struct Stat {u64 dev,ino;u32 mode,nlink,uid,gid;u64 rdev,pad1;i64 size;u32 blksize,pad2;u64 blocks;u64 rest[7];};
 struct Report {u8 magic[8];u32 version,mode,phase,writes;u64 offset,count,capacity,completed; i64 status,euid,close_status,sync_status;};
+_Static_assert(sizeof(struct Stat)==128,"stat ABI");
+_Static_assert(sizeof(struct Report)==88,"trust report ABI");
 static struct Report r;static u8 buffer[16384],mounts[16384];
 static i64 op(const char*p,i64 flags){return sc(56,-100,(i64)p,flags,0600,0,0);}
 static i64 closefd(i64*fd){if(*fd<0)return 0;i64 result=sc(57,*fd,0,0,0,0,0);*fd=-1;return result;}
 static int equal(const u8*a,const u8*b,u64 n){for(u64 i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
 static i64 read_exact(i64 fd,void*data,u64 n,u64 at){
  u64 done=0;u32 interrupted=0;
- while(done<n){i64 got=sc(67,fd,(i64)((u8*)data+done),n-done,at+done,0,0);
-  if(got==-4&&interrupted++<3)continue;if(got<=0||(u64)got>n-done)return got<0?got:-5;done+=got;}
+ while(done<n){i64 got=sc(67,fd,(i64)((u8*)data+done),(i64)(n-done),(i64)(at+done),0,0);
+  if(got==-4&&interrupted++<3)continue;if(got<=0||(u64)got>n-done)return got<0?got:-5;done+=(u64)got;}
  return 0;
 }
 static i64 write_exact(i64 fd,const void*data,u64 n,u64 at,int persistent){
  u64 done=0;u32 interrupted=0;
- while(done<n){i64 got=sc(68,fd,(i64)((const u8*)data+done),n-done,at+done,0,0);
+ while(done<n){i64 got=sc(68,fd,(i64)((const u8*)data+done),(i64)(n-done),(i64)(at+done),0,0);
   if(got==-4&&interrupted++<3)continue;if(got<=0||(u64)got>n-done)return got<0?got:-5;
-  done+=got;if(persistent){r.completed+=got;r.writes++;}}
+  done+=(u64)got;if(persistent){r.completed+=(u64)got;r.writes++;}}
  return 0;
 }
 static i64 unmounted(u64 device){
@@ -36,8 +38,8 @@ static i64 unmounted(u64 device){
  return 0;
 #else
  i64 fd=op("/proc/self/mountinfo",0);if(fd<0)return fd;u64 count=0;
- while(count<sizeof(mounts)){i64 n=sc(63,fd,(i64)(mounts+count),sizeof(mounts)-count,0,0,0);
-  if(n<0){closefd(&fd);return n;}if(!n)break;count+=n;}closefd(&fd);
+ while(count<sizeof(mounts)){i64 n=sc(63,fd,(i64)(mounts+count),(i64)(sizeof(mounts)-count),0,0,0);
+  if(n<0){closefd(&fd);return n;}if(!n)break;count+=(u64)n;}closefd(&fd);
  if(count==sizeof(mounts))return -75;
  u64 major=((device>>8)&0xfff)|((device>>32)&0xfffff000),minor=(device&0xff)|((device>>12)&0xffffff00);
  for(u64 at=0;at<count;){
@@ -54,7 +56,7 @@ static i64 unmounted(u64 device){
 static void work(void){
  i64 fd=-1,out=-1;struct Stat st;r.phase=1;
  if(r.euid!=0){r.status=-1;return;}
- if(TRUST_COUNT==0||TRUST_OFFSET%512||TRUST_COUNT%512||TRUST_OFFSET+TRUST_COUNT>25100288UL||
+ if(TRUST_COUNT==0||TRUST_OFFSET%512||TRUST_COUNT%512||TRUST_OFFSET>25100288UL||TRUST_COUNT>25100288UL-TRUST_OFFSET||
     (TRUST_MODE==0?TRUST_COUNT>1048576:TRUST_COUNT>sizeof(buffer))){r.status=-22;return;}
  fd=op(TRUST_DEVICE,TRUST_MODE==2?2:0);if(fd<0){r.status=fd;return;}
  r.status=sc(80,fd,(i64)&st,0,0,0,0);if(r.status)goto end;

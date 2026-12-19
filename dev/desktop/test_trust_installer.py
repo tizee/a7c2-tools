@@ -41,23 +41,40 @@ def test_record_selection_does_not_lose_original_on_restore_and_verify(view,tmp_
     state=json.loads((latest/trustinstall.STATE).read_text());state['mode']='trust_restore'
     (latest/trustinstall.STATE).write_text(json.dumps(state))
     view.settings.update(trust_install_work=str(original),trust_latest_work=str(latest))
-    view.fields['trust_record'].setText(str(original))
+    view.refresh_trust_controls()
     assert view.trust_verify_source()==str(latest)
     assert view.trust_verify_button.isEnabled() and view.trust_restore_button.isEnabled()
-    assert not view.trust_install_button.isEnabled()
+    assert view.trust_install_button.isEnabled()
     state['phase']='LOADED';(latest/trustinstall.STATE).write_text(json.dumps(state))
     view.refresh_trust_controls()
     assert view.trust_install_button.isEnabled() and not view.trust_verify_button.isEnabled()
-    assert view.text('trust_record')==str(original)
+    assert view.settings['trust_install_work']==str(original)
 
 
 def test_failed_install_with_unknown_write_cannot_be_started_again(view,tmp_path):
     original=tmp_path/'install';record(original)
     state=json.loads((original/trustinstall.STATE).read_text());state['phase']='NEEDS_REVIEW'
     (original/trustinstall.STATE).write_text(json.dumps(state))
-    view.fields['trust_record'].setText(str(original))
+    view.settings.update(trust_install_work=str(original),trust_latest_work=str(original))
+    view.refresh_trust_controls()
     assert not view.trust_install_button.isEnabled()
     assert view.trust_restore_button.isEnabled() and not view.trust_verify_button.isEnabled()
+
+
+@pytest.mark.parametrize('corrupt',(False,True))
+def test_missing_or_corrupt_latest_trust_state_fails_closed(view,tmp_path,corrupt):
+    original=tmp_path/'install';record(original)
+    broken=tmp_path/'latest-broken'
+    if corrupt:
+        broken.mkdir()
+        (broken/trustinstall.STATE).write_text('{truncated',encoding='utf-8')
+    view.settings.update(trust_install_work=str(original),trust_latest_work=str(broken))
+    view.refresh_trust_controls()
+    assert not view.trust_install_button.isEnabled()
+    assert not view.install_guide.trust_button.isEnabled()
+    assert not view.trust_verify_button.isEnabled()
+    assert view.trust_restore_button.isEnabled()
+    assert '缺失或损坏' in view.trust_state.text()
 
 
 def test_preflight_preserves_existing_record_and_requires_explicit_source(tmp_path):
@@ -83,9 +100,10 @@ def test_changed_sectors_are_bounded_and_checksum_is_last(monkeypatch):
 
 
 def test_trust_reload_guidance_separates_readback_from_sd_acceptance():
-    for mode in ('trust_install','trust_restore'):
-        message=reloadguide.text(mode=mode)
-        assert '首次授信' in message and '核对只读取' in message and '实际卡刷' in message
+    install_message=reloadguide.text(mode='trust_install')
+    assert '公钥写入与读回已结束' in install_message and '卡刷' in install_message
+    restore_message=reloadguide.text(mode='trust_restore')
+    assert '原厂授信写入已结束' in restore_message and '至少等待 1 分钟' in restore_message
 
 
 @pytest.mark.parametrize('incomplete',('missing_result','pending_loader','foreign_worker','changed_result',None))
@@ -114,3 +132,59 @@ def test_explicit_restore_resolves_only_own_finished_temporary(incomplete,tmp_pa
         assert not files
         assert len(list((transaction.root/'evidence').iterdir()))==2
         assert transaction.state['journal'][-1]['writes']==1
+
+
+def test_installer_preserves_original_error_if_review_write_fails(tmp_path):
+    class FailingBackend:
+        camera_io=False
+        def prepare(self,job):raise RuntimeError('usb disconnected mid-read')
+    transaction=trustinstall.Installer(tmp_path/'install',backend=FailingBackend())
+    with patch.object(trustinstall,'write_json',side_effect=[None,None,OSError('disk full')]):
+        with pytest.raises(RuntimeError,match='usb disconnected mid-read'):
+            transaction.run()
+
+
+def test_control_state_policy_covers_clean_awaiting_corrupt_and_restored(tmp_path):
+    clean=trustinstall.control_state('','')
+    assert clean.can_install and not clean.can_verify and not clean.unknown and not clean.restorable
+
+    original=tmp_path/'install';record(original)
+    awaiting=trustinstall.control_state(str(original),str(original))
+    assert awaiting.can_install and awaiting.can_verify and not awaiting.unknown and awaiting.restorable
+
+    broken=tmp_path/'broken';broken.mkdir()
+    (broken/trustinstall.STATE).write_text('{bad',encoding='utf-8')
+    corrupt=trustinstall.control_state(str(original),str(broken))
+    assert not corrupt.can_install and not corrupt.can_verify and corrupt.unknown and corrupt.latest_unreadable
+
+    missing=trustinstall.control_state(str(original),str(tmp_path/'absent'))
+    assert not missing.can_install and not missing.can_verify and missing.unknown and missing.latest_unreadable
+
+
+def test_cancelled_install_before_workspace_creation_does_not_lock_out_retry(view,tmp_path):
+    from PySide6 import QtWidgets as W
+    workspace=tmp_path/'never-started'
+    with patch.object(W.QMessageBox,'question',return_value=W.QMessageBox.Yes), \
+         patch('desktopapp.window.QtCore.QProcess'):
+        assert view.launch('firmware_trust_install',dict(workspace=str(workspace)))
+    assert not workspace.exists()
+    (view.current_job/'status.private.json').write_text(json.dumps(dict(
+        phase='FAILED',action='firmware_trust_install',error_type='PermissionError',error='cancelled'
+    )),encoding='utf-8')
+    view.finished(2,None)
+    assert view.trust_install_button.isEnabled()
+    assert not view.settings.get('trust_latest_work')
+    assert not view.settings.get('trust_install_work')
+
+
+def test_launch_blocks_repeat_trust_install_when_previous_state_is_unknown(view,tmp_path):
+    from PySide6 import QtWidgets as W
+    broken=tmp_path/'broken';broken.mkdir()
+    (broken/trustinstall.STATE).write_text('{truncated',encoding='utf-8')
+    view.settings.update(trust_install_work=str(broken),trust_latest_work=str(broken))
+    with patch.object(jobs,'new_job') as new_job, \
+         patch.object(W.QMessageBox,'warning') as warning, \
+         patch.object(W.QMessageBox,'question',side_effect=AssertionError('must block before power prompt')):
+        assert not view.launch('firmware_trust_install',dict(workspace=str(tmp_path/'retry')))
+    new_job.assert_not_called()
+    warning.assert_called_once()

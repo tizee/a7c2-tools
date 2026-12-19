@@ -1,19 +1,21 @@
 """Patch the C2 updater in its existing FAT/SquashFS allocations on the host."""
-import importlib.util
 import io
 from pathlib import Path
 import struct
 import sys
 import zlib
+from . import embed_updater, trust_image
 from .paths import ROOT
 
-PARTITION_BYTES=25100288
+PARTITION_BYTES = 25100288
+_MODULES = {'trust_image': trust_image, 'embed_updater': embed_updater}
 
 
 def module(name):
-    spec=importlib.util.spec_from_file_location('a7c2_'+name,ROOT/'dev/firmware'/ (name+'.py'))
-    value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value)
-    return value
+    try:
+        return _MODULES[name]
+    except KeyError:
+        raise ValueError('Unsupported updater module: ' + name) from None
 
 
 def archives():

@@ -376,8 +376,9 @@ class Window(W.QMainWindow):
     def common(self):
         return {'firmware': self.firmware.currentText()}
 
-    def work(self, label):
-        return str(data_root() / 'work' / (datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + label + '-' + uuid.uuid4().hex[:5]))
+    def work(self, label, *, parent=None):
+        root = data_root() / 'work' if parent is None else parent
+        return str(root / (datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + label + '-' + uuid.uuid4().hex[:5]))
 
     def connection_page(self):
         layout = self.page('USB 连接' if sys.platform=='darwin' else '安装驱动与 USB 连接', '相机开机并选择“海量存储／Mass Storage”，使用可传数据的 USB 线。一次只连接一台相机。')
@@ -452,6 +453,12 @@ class Window(W.QMainWindow):
     def advanced_settings_page(self):
         layout=self.page('高级设置','连接设置、USB 版本修改与恢复授信。日常安装请使用“安装向导”。')
         self.connection_settings_controls(layout)
+        form=self.box(layout,'当前项目备份 · USB 只读（非完整机身镜像）')
+        self.field(form,'backup_folder','保存到新子目录',kind='directory',value=data_root()/'backups')
+        self.backup_voice=W.QCheckBox('另存语音资源 ZIP')
+        form.addRow(self.backup_voice)
+        self.button(layout,'备份当前项目状态（只读）','backup_current',
+            lambda:dict(self.common(),workspace=self.text('backup_folder'),include_voice=self.backup_voice.isChecked()))
         self.advanced_trust_restore_button=self.trust_restore_control(layout)
         form=self.box(layout,'通过 USB 修改版本号')
         self.field(form,'usb_version_target','目标版本',value='2.00')
@@ -1114,6 +1121,12 @@ class Window(W.QMainWindow):
     def launch(self, action, arguments):
         if self.process is not None:
             return
+        if action=='backup_current':
+            folder=Path(arguments['workspace']).expanduser()
+            if not folder.is_absolute() or (folder.exists() and not folder.is_dir()):
+                W.QMessageBox.information(self,'请选择备份目录','请选择电脑上的备份保存目录。')
+                return False
+            arguments=dict(arguments,workspace=self.work('backup',parent=folder))
         if action in ('firmware_build','firmware_factory_build'):
             source=str(arguments.get('sony_firmware')or'').strip()
             if not source or not Path(source).is_file():
@@ -1283,6 +1296,8 @@ class Window(W.QMainWindow):
         if not success:message='操作停止：'+status.get('error','进程异常退出，退出码 '+str(code))+'。请导出诊断包。'
         if not success and sys.platform=='win32'and self.driver_step_failed(action)and status.get('error_type')!='ServiceExitUnconfirmed':message+=DRIVER_HINT
         if sound_notice:message=sound_notice['status']
+        if success and action=='backup_current':
+            message='当前项目备份已完成并通过本地校验：'+result['workspace']
         if success and action in ('firmware_build','firmware_factory_build')and result.get('signed'):
             message='固件已生成：'+result['candidate']+'。SD 卡只需要这份 BODYDATA.DAT。'
         self.status.setText(message)

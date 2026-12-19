@@ -90,6 +90,9 @@ def run(action, args, job):
     if action=='usb_stability':
         from .usbcheck import run as check_usb
         return check_usb(job)
+    if action == 'backup_current':
+        from . import backup
+        return backup.run(args, job)
     if action == 'backup_inspect':
         from looktool import checkpoint
         manifest, target = checkpoint.load_target(args['backup'])

@@ -1,7 +1,7 @@
 """Current desktop action categories shared by the UI and worker."""
 DIRECT_ACTIONS={'direct_looks_import'}
 CAMERA_ACTIONS={
-    'connect','usb_prepare','driver_uninstall','usb_stability',
+    'connect','usb_prepare','driver_uninstall','usb_stability','backup_current',
     'firmware_trust_install','firmware_trust_verify','firmware_trust_restore','firmware_settings_install',
     'direct_looks_import','direct_verify','ssh_save_looks','ssh_verify_update',
     'sound_audition','sound_install','sound_verify','sound_restore_sound',

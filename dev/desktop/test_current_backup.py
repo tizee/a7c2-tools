@@ -90,6 +90,12 @@ def test_ui_backup_is_optional_and_creates_fresh_read_only_request(tmp_path,monk
     try:
         button=window.findChild(W.QPushButton,'action_backup_current')
         assert button and not window.backup_voice.isChecked()
+        with patch.object(W.QMessageBox,'information') as notice, patch('desktopapp.window.jobs.new_job') as start:
+            for invalid in ('', 'relative', __file__):
+                window.fields['backup_folder'].setText(invalid)
+                button.click()
+            assert notice.call_count==3
+            start.assert_not_called()
         window.fields['backup_folder'].setText(str(tmp_path/'saved'))
         window.backup_voice.setChecked(True)
         with patch.object(W.QMessageBox,'question',side_effect=AssertionError('Backup does not write')), \

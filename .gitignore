@@ -17,6 +17,7 @@ diagnostic-reports/
 dist/
 .a7c2-lut-work-store/
 .a7c2-lut-backup-store/
+src/desktopapp/assets/image-tools
 
 # Release inputs are committed only on temporary build/release-* branches.
 release-assets/

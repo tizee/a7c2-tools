@@ -2,7 +2,7 @@
 from pathlib import Path
 import shutil
 from .paths import write_json
-from .firmwarelocal import decode,tools,version_bytes,finish_signing,prepare_output,finish_output
+from .firmwarelocal import decode,tools,version_bytes,finish_signing,prepare_output,publish_output
 OFFICIAL_VERSION = '2.01'
 
 
@@ -31,9 +31,9 @@ def build(args,job):
             original_body_byte_exact=True,voice_audio_restored_in_candidate=True,
             note='Original body recovery candidate. Updater trust and physical restoration remain unverified.')
         finish_signing(dict(args,automatic_identity=True),candidate,out,report)
-        records=finish_output(out,report,job)
-        if records is None:write_json(status,report)
-        write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records or out)))
+        publish_output(out,report,job)
         return report
     except BaseException as exc:
-        report.update(phase='FAILED',error=type(exc).__name__+': '+str(exc));write_json(status,report);raise
+        report.update(phase='FAILED',error=type(exc).__name__+': '+str(exc))
+        write_json(report.get('build_record',status),report)
+        raise

@@ -1,32 +1,50 @@
 from pathlib import Path
+import json
 import subprocess
 import pytest
 from desktopapp import firmwarelocal,imageedit
 
 
-def test_chosen_existing_folder_is_used_directly(tmp_path):
-    selected=tmp_path/'桌面'/'ok';selected.mkdir(parents=True)
-    assert firmwarelocal.prepare_output(selected)==selected.resolve()
-    assert list(selected.iterdir())==[]
+def test_builds_use_distinct_empty_directories_on_destination(tmp_path):
+    selected=tmp_path/'桌面'/'ok'
+    a=firmwarelocal.prepare_output(selected)
+    b=firmwarelocal.prepare_output(selected)
+    assert a.parent==b.parent==selected.resolve() and a!=b
+    assert not list(a.iterdir()) and not list(b.iterdir())
 
 
-def test_rebuild_replaces_outputs_and_keeps_unrelated_files(tmp_path):
+def test_publish_replaces_only_the_final_package(tmp_path):
     selected=tmp_path/'ok';selected.mkdir()
-    source=selected/'official-source.DAT';source.write_bytes(b'official source')
-    unrelated=selected/'my-note.txt';unrelated.write_text('keep')
-    (selected/'candidate.RESEARCH.DAT').write_bytes(b'previous result')
-    (selected/'BODYDATA.DAT').write_bytes(b'previous card firmware')
-    (selected/'build.private.json').write_text('old failure')
-    (selected/'baseline').mkdir();(selected/'baseline/obsolete.bin').write_bytes(b'stale')
-    result=firmwarelocal.prepare_output(selected,inputs=(source,))
-    assert result==selected.resolve()
-    assert source.read_bytes()==b'official source' and unrelated.read_text()=='keep'
-    assert not (selected/'baseline').exists()
-    assert not (selected/'BODYDATA.DAT').exists()
-    assert not (selected/'candidate.RESEARCH.DAT').exists()
-    (result/'BODYDATA.DAT').write_bytes(b'new result')
-    assert (selected/'BODYDATA.DAT').read_bytes()==b'new result'
-    assert not (selected/'build.private.json').exists()
+    final=selected/'BODYDATA.DAT';final.write_bytes(b'old')
+    unrelated=selected/'baseline'/'notes.txt';unrelated.parent.mkdir();unrelated.write_text('keep')
+    prior=selected/'build.private.json';prior.write_text('previous evidence')
+    out=firmwarelocal.prepare_output(selected)
+    (out/'BODYDATA.DAT').write_bytes(b'new')
+    report=dict(signed=True,signature_validation={})
+    assert final.read_bytes()==b'old'
+    firmwarelocal.publish_output(out,report,tmp_path/'job')
+    assert final.read_bytes()==b'new' and not out.exists()
+    assert unrelated.read_text()=='keep' and prior.read_text()=='previous evidence'
+    assert report['candidate']==str(final)
+    records=Path(report['build_record']).parent
+    assert json.loads((records/'signature.private.json').read_text())['candidate']==str(final)
+
+
+@pytest.mark.parametrize('failure',['record','replace'])
+def test_failure_before_commit_preserves_old_package(tmp_path,monkeypatch,failure):
+    final=tmp_path/'BODYDATA.DAT';final.write_bytes(b'old')
+    out=firmwarelocal.prepare_output(tmp_path)
+    staged=out/'BODYDATA.DAT';staged.write_bytes(b'new')
+    original=Path.replace
+    def replace(path,target):
+        if path==staged and failure=='replace':raise OSError('publication blocked')
+        return original(path,target)
+    monkeypatch.setattr(Path,'replace',replace)
+    job=tmp_path/'job';job.mkdir()
+    if failure=='record':(job/'backend-workspace.private.json').mkdir()
+    with pytest.raises(OSError):
+        firmwarelocal.publish_output(out,dict(signed=True,signature_validation={}),job)
+    assert final.read_bytes()==b'old' and staged.read_bytes()==b'new'
 
 
 def test_input_conflict_is_detected_before_deleting_anything(tmp_path):

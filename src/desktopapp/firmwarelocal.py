@@ -12,6 +12,8 @@ import stat
 import struct
 import sys
 import tarfile
+import tempfile
+from contextlib import suppress
 import zlib
 
 from .paths import ROOT, write_json
@@ -27,24 +29,43 @@ BUILD_OUTPUTS = (
 
 
 def prepare_output(directory, *, inputs=()):
-    """Build directly in the chosen folder, replacing only our own prior outputs."""
+    """Allocate a private build directory on the destination filesystem."""
     if not str(directory).strip():raise ValueError('请选择固件保存位置')
     out=Path(directory).resolve()
     if out.exists() and not out.is_dir():raise ValueError('固件保存位置必须是文件夹')
     protected=[Path(value).resolve() for value in inputs if value]
     targets=[out/name for name in BUILD_OUTPUTS]
-    # Resolve all recursive targets before touching any prior output.
+    # Preserve input conflict checks, including case aliases on macOS.
     for target in targets:
         resolved=target.resolve()
         if not resolved.is_relative_to(out):raise ValueError('构建输出指向保存目录之外：'+str(target))
         if any(value==resolved or value.is_relative_to(resolved) for value in protected):
             raise ValueError('来源文件与构建产物重名，请将来源文件移到保存目录之外：'+str(target))
+    final=out/'BODYDATA.DAT'
+    if final.is_symlink() or (final.exists() and not final.is_file()):
+        raise ValueError('固件输出必须是普通文件：'+str(final))
+    if final.exists() and any(value.exists() and final.samefile(value) for value in protected):
+        raise ValueError('来源文件与构建产物重名：'+str(final))
     out.mkdir(parents=True,exist_ok=True)
-    for target in targets:
-        if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
-        elif target.exists():target.unlink()
-    return out
+    return Path(tempfile.mkdtemp(prefix='.a7c2-build-',dir=out))
+
+
+def publish_output(out, report, job):
+    """Publish only after all mandatory job records and cleanup succeed."""
+    if not report.get('signed'):
+        write_json(out/'build.private.json',report)
+        write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(out)))
+        return
+    final=out.parent/'BODYDATA.DAT'
+    report.update(candidate=str(final),workspace=str(out.parent))
+    report['signature_validation']['candidate']=str(final)
+    write_json(out/'signature.private.json',report['signature_validation'])
+    records=finish_output(out,report,job)
+    write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records)))
+    (out/'BODYDATA.DAT').replace(final)
+    # A housekeeping error after commit must not turn success into a failed build.
+    with suppress(OSError):
+        out.rmdir()
 
 
 def finish_output(out, report, job):
@@ -227,6 +248,7 @@ def build(args,job):
     out=prepare_output(args['workspace'],inputs=(args.get('sony_firmware'),args.get('signing_container'),
         args.get('signing_private_key'),args.get('signing_public_key'),(args.get('custom_sound')or{}).get('source'),
         *(row.get('path') for row in args.get('looks',[]))))
+    args=dict(args,workspace=str(out))
     report=dict(schema='a7c2-local-firmware/1',phase='PREPARING',camera_io=False,
                 signed=False,card_flash_ready=False,physical_tested=False,
                 model='ILCE-7CM2',base_version='2.01',update_header_version=update_version,
@@ -395,12 +417,12 @@ def build(args,job):
                       capacity=capacity,
                       note='Plaintext FDAT for offline/VM validation. No trusted signature, no stock-device card-flash acceptance.')
         finish_signing(args,candidate,out,report)
-        records=finish_output(out,report,job)
-        if records is None:write_json(status,report)
-        write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records or out)))
+        publish_output(out,report,job)
         return report
     except BaseException as exc:
-        report.update(phase='FAILED',error=type(exc).__name__+': '+str(exc));write_json(status,report);raise
+        report.update(phase='FAILED',error=type(exc).__name__+': '+str(exc))
+        write_json(report.get('build_record',status),report)
+        raise
 
 
 def finish_signing(args,candidate,out,report):
@@ -427,4 +449,3 @@ def finish_signing(args,candidate,out,report):
     report.update(phase=signed['phase'],signed=True,plaintext_candidate=str(candidate),
                   candidate=signed['candidate'],signature_validation=signed,
                   note='Owner-signed offline DAT candidate. First trust installation, boot and physical card update remain unverified.')
-    print('固件已生成：'+str(final)+'。SD 卡只需要这份 BODYDATA.DAT。',flush=True)

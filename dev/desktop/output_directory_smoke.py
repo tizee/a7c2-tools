@@ -6,8 +6,10 @@ def run():
     folder=Path(tempfile.mkdtemp(prefix='firmware-output-',dir=os.environ['TEMP']))/'ok'
     folder.mkdir();(folder/'my-note.txt').write_text('keep')
     (folder/'candidate.RESEARCH.DAT').write_bytes(b'old result')
-    assert firmwarelocal.prepare_output(folder)==folder.resolve()
-    (folder/'candidate.RESEARCH.DAT').write_bytes(b'new result')
+    stage=firmwarelocal.prepare_output(folder)
+    assert stage.parent==folder.resolve()
+    (stage/'candidate.RESEARCH.DAT').write_bytes(b'new result')
+    assert (folder/'candidate.RESEARCH.DAT').read_bytes()==b'old result'
     assert (folder/'my-note.txt').read_text()=='keep'
     app=W.QApplication.instance() or W.QApplication([])
     view=window.Window(demo=True)
@@ -22,6 +24,6 @@ def run():
         view.close()
     message='尚未安装适用于 Linux 的 Windows 子系统。'
     assert imageedit.decode_output(message.encode('utf-16-le'))==message
-    return dict(version=VERSION,chosen_folder_used_directly=True,existing_outputs_overwritten=True,
+    return dict(version=VERSION,staged_in_chosen_folder=True,existing_outputs_preserved=True,
                 unrelated_files_preserved=True,directory_picker_verified=True,
                 UTF16_error_readable=True,camera_io=False,validation_hashes_added=False)

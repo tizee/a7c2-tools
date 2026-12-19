@@ -36,6 +36,28 @@
 >
 > **[点击阅读完整《风险告知与使用声明》](docs/zh-CN/notices.md#风险告知与使用声明)**
 
+## 与上游仓库（`QAQLeonard/a7c2-tools`）的区别
+
+本仓库基于上游 [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools)（`main@7d99d5e`，工具版本 3.11）fork，重点改进了**仓库克隆体积、主机端写入安全守卫与可复现的离线审计验证**。相机端固件功能与原许可声明保持不变。
+
+| 维度 | 上游仓库（`QAQLeonard/a7c2-tools`） | 本 Fork（`tizee/a7c2-tools`） |
+| --- | --- | --- |
+| **仓库体积与外部资产** | 将 18 张高清对比样张（`133.6 MiB`）、Windows 开源依赖源码包（`37.5 MiB`）与竖屏 `.uxc` 资源（`14.2 MiB`）直接提交在 Git 中，浅克隆需下载 `188.81 MiB`。 | 将上述三大目录以及默认六款 `.a7look`、ARM64 `dropbear` SSH 资产统一移至 Release [`assets-v3.11`](https://github.com/tizee/a7c2-tools/releases/tag/assets-v3.11) 并附 `SHA256SUMS.txt`。`git clone --depth=1` 降至 **`3.49 MiB`**，且未改写历史，仍可直接合并 `upstream/main`。 |
+| **一键本地初始化** | 需手动配置 Python 环境、安装 Homebrew `e2fsprogs`、补齐 macOS arm64 `libkeystone.dylib` 及手动提取预设资产。 | 新增 `./setup.sh`：`./setup.sh check` 执行只读环境体检；`./setup.sh` 自动准备 `.venv`、链接 macOS `debugfs`/`e2fsck`/`libkeystone.dylib`，并按固定 SHA-256 下载校验外部资产到 gitignored 目录。 |
+| **固件构建输出事务安全** | 在目标输出目录内直接清理旧产物后再开始解码与构建，构建中途失败可能丢失旧恢复包或同名目录内文件。 | 在同文件系统的独立暂存目录（`.a7c2-build-*`）内构建，待签名与任务记录全部完成后再原子替换 `BODYDATA.DAT`；失败时完整保留原有产物与无关文件（`src/desktopapp/firmwarelocal.py`、`firmwarefactory.py`）。 |
+| **首次授信守卫与 C 端加固** | `refresh_trust_controls()` 在状态文件缺失／损坏时静默清空状态（fail-open）；界面缺少断电重开核对按钮；`trust_partition.c` 缺少 `_Static_assert` 与防无符号加法回绕保护。 | 抽离纯函数 `trustinstall.control_state()` 与 `TrustPhase`，使界面与 `launch()` 在已启动记录缺失／损坏时均严格 fail-closed（同时回退未创建目录前的预启动取消，避免误锁死）；恢复左侧「首次授信」页的只读断电重开核对按钮；加固 `src/camera_api/trust_partition.c`（补齐 `_Static_assert` ABI 断言、防无符号回绕、消除全部 9 处 `-Wsign-conversion` 警告）；将 `trust_image.py` / `embed_updater.py` 移入 `src/desktopapp/` 并以显式 `ValueError` 替换安全关键 `assert`。 |
+| **只读项目备份入口** | 已有 `desktopapp.backup` 后端，但 `worker.py` 与桌面界面未接入 `backup_current`。 | 在「高级设置」重新接入可选的只读当前项目备份（`backup_current`），带路径校验与独立子目录隔离。 |
+| **离线审计与 `uv` 环境** | 仅有 `desktop-requirements.txt`，无 TLA+ 模型与 C Sanitizer 检查脚本。 | 新增 `pyproject.toml` / `uv.lock`（Python 3.11）及 `dev/offline_audit/`：包含 TLC + Warpspec 双引擎验证的 TLA+ 模型（`Recovery.tla`、`TrustWrite.tla`）、独立 C 辅助函数 ASan/UBSan + LLVM 覆盖率脚本（`check_native.sh`）、原生资产清点与合成 ELF／资源边界测试（202 项离线测试全绿）。 |
+
+新环境快速启动：
+
+```bash
+git clone --depth=1 git@github.com:tizee/a7c2-tools.git
+cd a7c2-tools
+./setup.sh            # 或 ./setup.sh check 仅做只读体检
+.venv/bin/python desktop.py
+```
+
 ## 支持的机型
 
 > [!IMPORTANT]

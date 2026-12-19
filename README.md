@@ -36,6 +36,28 @@ A desktop tool for the **Sony A7C II (ILCE-7CM2)**: build card-update firmware a
 >
 > **[Read the full risk notice and use statement](docs/en/notices.md#risk-notice-and-use-statement)**
 
+## Differences from upstream (`QAQLeonard/a7c2-tools`)
+
+This repository is a personal fork of [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools) (based on `main@7d99d5e`, tool version 3.11) focused on lightweight cloning, host-side safety hardening, and reproducible offline verification. Camera-side firmware features and licensing remain upstream's.
+
+| Area | Upstream (`QAQLeonard/a7c2-tools`) | This fork (`tizee/a7c2-tools`) |
+| --- | --- | --- |
+| **Repo size & assets** | Tracks 18 full-res comparison JPGs (`133.6 MiB`), Windows upstream source tarballs (`37.5 MiB`), and portrait `.uxc` files (`14.2 MiB`) directly in git (`188.81 MiB` shallow clone). | Offloads those directories plus the 6 default `.a7look` presets and ARM64 `dropbear` SSH assets to Release [`assets-v3.11`](https://github.com/tizee/a7c2-tools/releases/tag/assets-v3.11) with `SHA256SUMS.txt`. Shallow clone (`git clone --depth=1`) drops to **`3.49 MiB`** while preserving merge history with `upstream/main`. |
+| **Local setup** | Manual dependency setup (`desktop-requirements.txt`, Homebrew `e2fsprogs`, `keystone` dylib, manual asset extraction). | Adds `./setup.sh` (`./setup.sh check` read-only check; `./setup.sh` sets up `.venv`, links macOS `debugfs`/`e2fsck`/`libkeystone.dylib`, downloads and SHA-256 verifies Release assets into gitignored paths). |
+| **Firmware output safety** | Cleans prior outputs inside the selected output folder before decoding/building. | Builds inside a dedicated same-filesystem staging folder (`.a7c2-build-*`) and atomically replaces `BODYDATA.DAT` only after signing and job records succeed, preserving previous outputs and unrelated files on failure (`src/desktopapp/firmwarelocal.py`, `firmwarefactory.py`). |
+| **First-trust guard & C checks** | `refresh_trust_controls()` resets state to empty on `OSError`/`ValueError` (fail-open); no GUI trigger for `firmware_trust_verify`; `trust_partition.c` lacks `_Static_assert` and wraparound-safe bounds check. | Extracts `trustinstall.control_state()` and `TrustPhase` so both GUI refresh and `launch()` fail closed on missing/corrupt started trust records (while rolling back pre-start cancellations); restores the read-only post-reboot verify button; hardens `src/camera_api/trust_partition.c` (`_Static_assert` ABI guards, overflow-safe range check, 0 `-Wsign-conversion` warnings); moves `trust_image.py` / `embed_updater.py` into `src/desktopapp/` and replaces security-critical `assert`s with explicit `ValueError`. |
+| **Read-only project backup** | `desktopapp.backup` exists, but `backup_current` is not wired into `worker.py` or the desktop UI. | Restores the optional read-only current-state backup action (`backup_current`) in Advanced Settings with path validation and per-run subdirectory isolation. |
+| **Offline audit & `uv`** | `desktop-requirements.txt` only; no TLA+ models or C sanitizer script. | Adds `pyproject.toml` / `uv.lock` (Python 3.11) and `dev/offline_audit/` with TLA+ models (`Recovery.tla`, `TrustWrite.tla` checked by TLC & Warpspec), isolated C helper ASan/UBSan + LLVM coverage (`check_native.sh`), native asset inventory, and synthetic ELF/resource boundary tests (202 offline tests passing). |
+
+Quick start on a fresh checkout:
+
+```bash
+git clone --depth=1 git@github.com:tizee/a7c2-tools.git
+cd a7c2-tools
+./setup.sh            # or ./setup.sh check for a read-only check
+.venv/bin/python desktop.py
+```
+
 ## Supported cameras
 
 > [!IMPORTANT]

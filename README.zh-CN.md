@@ -349,53 +349,7 @@ Windows 固件生成使用包内工具，无需另装 WSL、Ubuntu 或 Python。
 
 以下为历史版本拍摄样例；当前外观已重新拟合，图片仅供历史效果参考。
 
-**01 · 饮料柜**
-
-![01 · 饮料柜 — ST / FL / FL2 / FL3](docs/images/film-comparison/01_饮料柜/01-1_ST_FL_FL2_FL3.jpg)
-
-![01 · 饮料柜 — ST / NC / CC / NN](docs/images/film-comparison/01_饮料柜/01-2_ST_NC_CC_NN.jpg)
-
-![01 · 饮料柜 — ST / Eterna / GR Positive / GR Negative](docs/images/film-comparison/01_饮料柜/01-3_ST_E_GR正片_GR负片.jpg)
-
-**02 · 绿植**
-
-![02 · 绿植 — ST / FL / FL2 / FL3](docs/images/film-comparison/02_绿植/02-1_ST_FL_FL2_FL3.jpg)
-
-![02 · 绿植 — ST / NC / CC / NN](docs/images/film-comparison/02_绿植/02-2_ST_NC_CC_NN.jpg)
-
-![02 · 绿植 — ST / Eterna / GR Positive / GR Negative](docs/images/film-comparison/02_绿植/02-3_ST_E_GR正片_GR负片.jpg)
-
-**03 · 柜台**
-
-![03 · 柜台 — ST / FL / FL2 / FL3](docs/images/film-comparison/03_柜台/03-1_ST_FL_FL2_FL3.jpg)
-
-![03 · 柜台 — ST / NC / CC / NN](docs/images/film-comparison/03_柜台/03-2_ST_NC_CC_NN.jpg)
-
-![03 · 柜台 — ST / Eterna / GR Positive / GR Negative](docs/images/film-comparison/03_柜台/03-3_ST_E_GR正片_GR负片.jpg)
-
-**04 · 旋转楼梯**
-
-![04 · 旋转楼梯 — ST / FL / FL2 / FL3](docs/images/film-comparison/04_旋转楼梯/04-1_ST_FL_FL2_FL3.jpg)
-
-![04 · 旋转楼梯 — ST / NC / CC / NN](docs/images/film-comparison/04_旋转楼梯/04-2_ST_NC_CC_NN.jpg)
-
-![04 · 旋转楼梯 — ST / Eterna / GR Positive / GR Negative](docs/images/film-comparison/04_旋转楼梯/04-3_ST_E_GR正片_GR负片.jpg)
-
-**05 · 书架**
-
-![05 · 书架 — ST / FL / FL2 / FL3](docs/images/film-comparison/05_书架/05-1_ST_FL_FL2_FL3.jpg)
-
-![05 · 书架 — ST / NC / CC / NN](docs/images/film-comparison/05_书架/05-2_ST_NC_CC_NN.jpg)
-
-![05 · 书架 — ST / Eterna / GR Positive / GR Negative](docs/images/film-comparison/05_书架/05-3_ST_E_GR正片_GR负片.jpg)
-
-**06 · 海报**
-
-![06 · 海报 — ST / FL / FL2 / FL3](docs/images/film-comparison/06_海报/06-1_ST_FL_FL2_FL3.jpg)
-
-![06 · 海报 — ST / NC / CC / NN](docs/images/film-comparison/06_海报/06-2_ST_NC_CC_NN.jpg)
-
-![06 · 海报 — ST / Eterna / GR Positive / GR Negative](docs/images/film-comparison/06_海报/06-3_ST_E_GR正片_GR负片.jpg)
+为保持源码仓库轻量化（`git clone --depth=1` 约 4 MiB），18 张高清对比样张已移出 Git，改由 [assets-v3.11 Release](https://github.com/tizee/a7c2-tools/releases/tag/assets-v3.11)（`a7c2-film-comparisons.tar.gz`）提供下载。本地运行与打包所需的外部资产可通过 `./setup.sh` 一键拉取并校验 SHA-256（`./setup.sh check` 为只读体检）。
 
 </details>
 

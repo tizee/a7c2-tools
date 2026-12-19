@@ -17,7 +17,11 @@ diagnostic-reports/
 dist/
 .a7c2-lut-work-store/
 .a7c2-lut-backup-store/
-src/desktopapp/assets/image-tools
+src/desktopapp/assets/image-tools/debugfs
+src/desktopapp/assets/image-tools/e2fsck
+src/desktopapp/assets/image-tools/sources/
+src/desktopapp/assets/m4-602-portrait/
+docs/images/film-comparison/
 
 # Release inputs are committed only on temporary build/release-* branches.
 release-assets/

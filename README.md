@@ -28,7 +28,7 @@
 | **预拍摄（Pre-Capture）与 `A7_FIXED` 底座** | `firmwarefeatures.py` 拒绝 `precapture=True`，`A7_FIXED` 仅硬编码服务于自定义外观，无预拍摄实现。 | 抽离共享底座 `src/looks/looktool/fixedarena.py` 统一管理 4 MiB CP 代码/状态与低址跳板；集成基于 [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture) 逆向成果重构的 freestanding C11 预拍摄核心（`src/precapture/`）：仅半按触发、恢复 500ms 真实档位 + 800ms 上限、无下溢 RAW 池丢帧、64 位带纪元原子 SMP 状态、版本无关 `zig cc`（复用内置 `ziglang`）构建，并与快门声音（构建期强制校验原厂 `0x0049B54E..0x0049B562` 静音守卫）及桌面 GUI 选项完整共存。详见 [预拍摄技术文档](docs/architecture/precapture.md)。 |
 | **固件构建事务安全** | 在目标输出目录内直接清理旧产物后再开始解码构建，中途失败可能破坏原有产物或同名目录文件。 | 在同文件系统独立暂存目录（`.a7c2-build-*`）构建，待签名与任务记录完成后再原子替换 `BODYDATA.DAT`；失败时完整保留原有文件。 |
 | **首次授信与只读备份** | `refresh_trust_controls()` 在状态缺失/损坏时静默清空（fail-open），界面缺少断电核对按钮，未接入 `backup_current`，`trust_partition.c` 缺少 `_Static_assert` 与无符号回绕保护。 | 抽离纯函数状态机严格 fail-closed，恢复左侧「首次授信」只读断电核对按钮；加固 `trust_partition.c`（`_Static_assert`、防回绕、消除 `-Wsign-conversion` 告警）；「高级设置」接入可选只读项目备份。 |
-| **离线审计与 `uv` 环境** | 仅有 `desktop-requirements.txt`，无 TLA+ 形式化模型与 C Sanitizer 检查。 | 新增 `pyproject.toml` / `uv.lock` 与 `dev/offline_audit/`：C11 ASan/UBSan + `llvm-cov`（`check_native.sh`）、`warpspec`/TLC 检验的 TLA+ 模型（`Recovery.tla`、`TrustWrite.tla`、`Precapture.tla`）与 Unicorn ARMv7-A/AArch64 指令级 ABI 仿真。 |
+| **离线审计与 `uv` 环境** | 仅有 `desktop-requirements.txt`，无 TLA+ 形式化模型与 C Sanitizer 检查。 | 新增 `pyproject.toml` / `uv.lock` 与 `dev/offline_audit/`：C11 ASan/UBSan + `llvm-cov`（`check_native.sh`）、`warpspec`/TLC 检验的 TLA+ 模型（`Recovery.tla`、`TrustWrite.tla`、`Precapture.tla`、`PrecaptureVdf.tla`）与 Unicorn ARMv7-A/AArch64 指令级 ABI 仿真。 |
 | **文档与维护规范** | 维护中英双语 `README` 与 `docs/{en,zh-CN}/`，`AGENTS.md` 含上游私有工作区规则，README 含上游赞助二维码。 | 统一为单语言（简体中文）`README.md` 与扁平化 `docs/`，移除上游赞助图；新增 [硬件架构参考](docs/architecture/hardware.md) 与 [预拍摄技术文档](docs/architecture/precapture.md)，重写 `AGENTS.md` 对齐本 fork 规范。 |
 
 ---
@@ -39,7 +39,33 @@
 > **仅支持 Sony A7C II（ILCE-7CM2），官方固件 2.01。** 其他机型（初代 A7C、A7 IV、A7CR、A7R V、A6700、A7 V 等）均不兼容，请勿尝试。
 
 - **官方固件来源**：生成安装或恢复固件需自行准备索尼官方 **ILCE-7CM2 2.01 `BODYDATA.DAT`**（本仓库不分发完整官方固件或机身备份）。
-- **预拍摄编译依赖**：仅当启用 `--precapture` 构建固件时需要本机安装任意支持 `zig cc` 的 Zig（如 `brew install zig`，不锁定具体版本）。
+- **预拍摄编译依赖**：默认优先使用 `./setup.sh` 在 `.venv` 中安装的内置 `ziglang`（与打包桌面应用一致，确保构建产物确定性）；开发者也可用 `--zig` 或 `A7C2_ZIG` 覆盖其他 Zig 版本。
+
+---
+
+## 预拍摄（Pre-Capture）功能说明（实验功能）
+
+本 fork 在共享 `A7_FIXED` 底座上独立整合了面向 A7C II 2.01 的预拍摄功能（逆向研究致谢 [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture)），可在静态照片连拍模式下于半按快门期间预先在机身 DRAM 中循环缓存电子快门连拍帧，全按快门时连同按下前的缓存帧一并写入存储卡。
+
+### 相机内菜单与行为约定
+
+刷入包含预拍摄的固件后，相机原生拍摄菜单会直接解锁 Sony 原厂的 **「预拍摄设置」**，无需第三方自绘菜单：
+
+- **预拍摄（开／关）**：开机默认关闭；仅在静态照片模式（连拍驱动）下生效，切换到视频或 S&Q 模式时由 `bridge_exit_still` 自动关闭。
+- **预拍摄记录时间（`5ms` – `1000ms`，20 档）**：恢复原生 `500ms` 档位（默认高能效窗口约 5 帧 @10fps），CP 侧硬钳位上限为 **`800ms`**（菜单选择 `900ms`/`1000ms` 时实际硬件窗口仍限制在 `800ms` 以保护缓冲与热余量）。
+- **触发时机（仅半按快门）**：为降低非堆栈传感器长时间追焦的发热与耗电，AP 桥接层在启用预拍摄时强制锁定为 **仅半按快门触发**（使用 AF-ON 追焦不会启动预缓存）。
+- **RAW 缓冲水位保护**：按压缩／无损／未压缩 RAW 权重监控原生内存池，余量不足时主动淘汰最老缓存帧。
+- **与其他功能完整共存**：
+  - 通过共享 `A7_FIXED` 代码/状态槽与低址跳板窗，与 **自定义创意外观（A7Look /2）、FL2／FL3、竖屏显示、自动白平衡优化、电子与机械快门自定义声音** 零字节冲突共存。
+  - 构建期强制校验官方 CP `0x0049B54E..0x0049B562`（20 字节）原厂静音守卫完好保留（`capture_type == 2` 且 `[frame+0x66EC] == -1` 时跳过发声分派）。
+
+### 如何构建包含预拍摄的固件
+
+- **桌面 GUI**：启动 `.venv/bin/python desktop.py` → 进入 **「本地修改官方固件」**（或安装向导第 1 步）→ 在「固件功能」中手动勾选 **「加入预拍摄（实验功能：500ms 默认／800ms 上限，仅半按触发）」**（默认未勾选）。
+- **命令行 CLI**：在 `dev/firmware/build.py` 中附加 `--precapture`（见下方示例）。
+
+> [!NOTE]
+> **当前验证边界（尚未实机验收）**：本功能已完成宿主机 C11 ASan/UBSan（100% 函数覆盖）、`Precapture.tla` + `PrecaptureVdf.tla` 双引擎（`warpspec` + `TLC`）形式化验证与突变测试、Unicorn ARMv7-A/AArch64 官方 continuation 及双上下文抢占仿真、以及官方 2.01 离线固件构建与 `WBI2 -> WBI3` / `e2fsck` 审计。**但尚未完成实机冷启动与实拍验收**；首次上机建议重点核对：① 冷启动（取电池 ≥ 1 分钟）正常；② 默认 500ms 半按→全按成片与 EXIF 正常；③ VDF 门关闭场景不丢帧；④ 半按预缓存期静音、全按连拍期电子快门音正常且不卡顿；⑤ 连续半按热表现及切出照片模式自动关闭。技术实现细节见 [预拍摄技术文档](docs/architecture/precapture.md)。
 
 ---
 
@@ -67,15 +93,16 @@ cd a7c2-tools
 ### 3. 命令行构建与离线审计
 
 ```bash
-# 本地生成包含预拍摄（500ms 默认 / 800ms 上限）的离线候选固件
+# 本地生成包含预拍摄（500ms 默认 / 800ms 上限）与快门声音共存的离线候选固件
 .venv/bin/python dev/firmware/build.py /path/to/official-2.01/BODYDATA.DAT \
-  --output /tmp/a7c2-build --precapture --vertical --whitebalance --ssh
+  --output /tmp/a7c2-build --precapture --sound --vertical --whitebalance --ssh
 
 # 运行 C11 ASan/UBSan 审计与覆盖率
 bash dev/offline_audit/check_native.sh
 
 # 运行 TLA+ 形式化模型检验（需安装 warpspec）
 warpspec check dev/offline_audit/Precapture.tla dev/offline_audit/Precapture.cfg
+warpspec check dev/offline_audit/PrecaptureVdf.tla dev/offline_audit/PrecaptureVdf.cfg
 
 # 运行离线测试与文档链接/隐私检查
 PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
@@ -92,7 +119,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | 入口 | 用途 |
 | --- | --- |
 | `.venv/bin/python desktop.py` | 桌面图形界面主入口 |
-| `.venv/bin/python dev/firmware/build.py` | 本地卡刷固件构建 CLI（支持 `--precapture`、`--vertical`、`--whitebalance`、`--ssh`、`--zig`） |
+| `.venv/bin/python dev/firmware/build.py` | 本地卡刷固件构建 CLI（支持 `--precapture`、`--sound`、`--vertical`、`--whitebalance`、`--ssh`、`--zig`） |
 | `.venv/bin/python a7look_compile.py` | 离线将 DCP／CUBE 编译为 `.a7look` 与配套 `.dcp`（详见 [LUT 格式与色彩空间](docs/lut-formats.md)） |
 | `FL23.cmd` / `lut.py` / `recovery.py` | 保留的旧版命令行工具 |
 

@@ -1,0 +1,170 @@
+# 预拍摄（Pre-Capture）架构与实现技术文档
+
+[开发说明](development.md) · [硬件架构参考](hardware-architecture.md) · [English](../en/precapture.md)
+
+本文档记录 Sony A7C II（ILCE-7CM2，固件 2.01）在本仓库中预拍摄功能的系统设计、内存布局、状态机契约、构建链与离线验证方法，供后续功能维护与审查使用。
+
+> **状态与安全边界**：本实现已完成主机 C11 ASan/UBSan、TLA+ 形式化模型校验、Unicorn ARMv7-A/AArch64 指令级 ABI 仿真以及基于官方 2.01 `BODYDATA.DAT` 的端到端离线构建与 `e2fsck`/WBI 校验。**上述离线证据不代表实机冷启动、长期连续半按热稳定或所有镜头/存储卡/拍摄模式已通过真机验收。**
+
+---
+
+## 1. 设计目标与硬件能效边界
+
+预拍摄是纯静态照片功能：半按快门时相机用电子快门在机身 DRAM 中循环缓存最近一段时间的连拍帧，全按快门时将按下前的缓存帧与按下后的帧一并写入存储卡；松开半按则直接丢弃缓存。
+
+### 1.1 A7C II 硬件约束与能效现实
+
+- **非堆栈式 33MP CMOS**：A7C II 电子快门连拍上限 10fps（Hi+），半按预缓存期间的耗电与发热主要来自**传感器持续读出、BIONZ XR 图像管线与 DRAM/SD 写入带宽**，而非 CP 侧数 KB 补丁指令。
+- **不损伤硬件的核心防线**：预拍摄复用原厂电子连拍硬件通路并受机身热保护约束；真正导致花屏、死机或无法开机的风险是**内存池耗尽**、**照片↔视频/S&Q 状态机死锁**、**四核 CP 共享状态竞态**及**与其他固件补丁字节撞车**。
+
+### 1.2 四项核心能效与安全策略
+
+| 策略 | 实现位置 | 工程目的 |
+| --- | --- | --- |
+| **仅半按快门触发（禁 AF-ON 触发）** | `src/precapture/native/ap_bridge.c` (`bridge_shooting`) | 平时用 AF-ON 持续追焦、构图时零额外预拍功耗，只在准备按快门前短时半按才缓存。 |
+| **恢复真实 500ms 档位 + 800ms 硬上限** | `src/precapture/native/pc_core.c` (`PC_TIME_TABLE_MS`, `pc_clamp_window_ms`) | 修复上游研究补丁把索引 14 从 500ms 暗改为 800ms 的问题；默认高能效窗口 500ms（约 5 帧 @10fps），相比 800ms 降低约 35–40% 缓冲驻留与写卡发热，同时将任何更高请求安全钳位在 800ms。 |
+| **RAW 内存池水位主动丢旧帧** | `src/precapture/native/pc_core.c` (`pc_should_discard_raw`) | 按压缩/无损/未压缩 RAW 权重（1/2/4）监控原生池 `0x01A3F380`，加入无符号减法防下溢保护，余量不足 `2 × weight` 时调用 `native_cp_discard` 主动淘汰最老缓存帧。 |
+| **模式退出强制关闸 + 电子快门声互斥** | `ap_stubs.S` (`bridge_exit_still`) + `src/desktopapp/firmwarefeatures.py` (`options`) | 离开照片模式前同步发 `0x4173` 关闭预拍；构建期 Fail-Fast 拒绝「预拍摄 + 电子快门自定义声音」未验收并发组合（允许单独保留机械快门自定义声音）。 |
+
+---
+
+## 2. 内存与地址布局（共享 `A7_FIXED` 底座）
+
+上游独立研究补丁（`cjryrx/a7c2-precapture`）将 CP 代码放在 `0x00C2F480..0x00C2FF28`、运行时状态放在 `0x01209000..0x01209FE8` 并扩展 CP `.data` 段头，同时修改 8 处 `nflasha5`（WBI）字节。该布局与 `a7c2-tools` 的 `fixedbankcode`（`0x00C2F590..0x00C2FF70`）、FL2/FL3 曲线与 `ROOT_VA`（`0x01208B80..0x01209B44`）以及 `firmwarewbi.py` 单字节失效规则存在硬冲突。
+
+本仓库通过抽离共享底座 `src/looks/looktool/fixedarena.py` 彻底解耦：
+
+```text
+CP 虚拟地址空间 (cpapp-b.bin, VA = file_offset + 0x00108000)
+├── 0x00128000..0x00C2FFB0   原生 .text + 保留尾隙 (RETAINED_TEXT_LEN = 0xB07FB0)
+│   ├── 0x00C2F590..0x00C2F5D8   fixed_looks 9×8B 低址跳板
+│   ├── 0x00C2FD00..0x00C2FD90   precapture 18×8B 低址跳板 (槽位上限 0xC2FD00..0xC2FEE0 = 480B)
+│   ├── 0x00C2FEF0..0x00C2FEF8   fixed_looks PROFILE_CHANGE_VENEER
+│   └── 0x00C2FF10..0x00C2FF18   fixed_looks CHECKER
+├── 0x01208B80..0x01209B44   原属 FL2/FL3 曲线、NATIVE_TABLE、ROOT_VA（预拍摄零触碰）
+└── A7_FIXED 4 MiB 独立保留区 (fixedregion.py 启动映射, 类型 3 命名子区)
+    ├── 0x02700000..0x02880000  [RX, 1.5 MiB] 代码区 (文件源窗 cp[0xA400..0x20000] = 89 KiB)
+    │   ├── 0x02700000..0x02701000  fixed_looks reader (~1,016 B)
+    │   └── 0x02701000..0x02705000  precapture CP C11 + 极薄汇编桩 (~5,220 B)
+    ├── 0x02880000..0x02A80000  [RW/XN, 2 MiB] 运行时状态区 (单核启动桩先清零再拷 64B state_init)
+    │   ├── 0x02880000..0x02880040  pc_ctx_t (64 B, magic='CPB1', ready=1, default=500ms)
+    │   ├── 0x02880040..0x02880FE0  pc_token_slot_t[500] (4,000 B, 64 位原子 VDF 令牌)
+    │   └── 0x02880FE0..0x02881000  pc_pair_state_t (32 B, 64 位原子接收器配对位图)
+    └── 0x02A80000..0x02B00000  [RW/XN, 512 KiB] fixed_looks 外观数据区
+
+AP 虚拟地址空间 (lib/appFw.so, PT_LOAD #0 file_offset == VA)
+└── 0x051A6D00..0x051A7718   PT_LOAD #0 尾部零填充 (2,584 B 可用)
+    └── 0x051A6D00..0x051A6F88   precapture AP C11 桥接 + exit 桩 (~648 B; p_filesz/p_memsz 按 8B 对齐扩展)
+```
+
+### 为什么需要低址跳板（Veneer）与类型化函数指针
+
+1. **原厂代码 → `A7_FIXED`（18 个分支 hook）**：ARM Thumb-2 `b.w` / `bl` 立即跳转范围仅 `±16 MiB`，而 `0x0045xxxx..0x00B1xxxx` 到 `0x02701000` 跨越约 22–35 MiB。因此每个 hook 跳到 `0x00C2FD00+` 的 8 字节跳板 `ldr.w pc, [pc, #0]; .word target|1`，**不破坏 `lr`、`r0..r12` 或状态标志**。
+2. **函数指针表 → `A7_FIXED`（3 处表项）**：`0x00E77B5C`、`0x010FC670`、`0x010FC684` 是完整 32 位指针，直接写入 `symbol_va | 1`，零跳板开销。
+3. **`A7_FIXED` → 原厂 CP 函数**：`cp_hooks.c` 通过类型化函数指针（最低位为 1 的 Thumb VA）调用原生函数，编译器直接生成 `movw/movt + blx`，彻底消除 `ld.lld` 跨 16 MiB `R_ARM_CALL` 非 `STT_FUNC` 互操作告警。
+4. **WBI 处理**：全部 AP 修改仅写入 `nflasha15` 内的 `appFw.so`，由 `firmwarewbi.py` 将 `nflasha5` 第 3 字节从 `WBI2` 改为 `WBI3` 令旧休眠快照失效，不再维护任何 `nflasha5` 副本补丁。
+
+---
+
+## 3. 端到端控制流与事务状态机
+
+```text
+AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RTOS)
+────────────────────────────                       ───────────────────────────────
+[用户开关预拍 / 切档]
+  ├─ bridge_setting (0x0352D564)
+  │    校验 time_idx(0..19) & trig(0..2)
+  │    查原生表 (idx 14 = 500ms)
+  │    ── IPC 0x4172 (16B) ──────────────────────▶ cp_setting (table 0x010FC670)
+  │                                                  pc_apply_setting: 仅 IDLE 时暂存 staged_*
+  ├─ bridge_shooting (0x0352D56C)
+  │    1. 强制把触发器归一为半按(1), 禁 AF-ON
+  │    2. 加 model_lock 读当前模式 (非照片档强制 want=0)
+  │    3. 发 0x4172 同步参数
+  │    4. ── IPC 0x4173 (12B) ───────────────────▶ cp_fastoff (table 0x010FC684)
+  │                                                  ├─ 若满足 fastoff 11 项空闲条件 -> 直回 0xF000
+  │                                                  └─ 否则 pc_cp_shooting_entry:
+  │                                                       IDLE -> QUEUED, 递增 gen
+  │                                                       投递 0x8206 (TAG='PCBR') 到 CAPCON 0x900302D9
+  │                                                           │
+  │                                                           ▼
+  │                                                  cp_event_entry (0x004B51D0)
+  │                                                  ├─ 空闲: target -> active, QUEUED/DEFERRED -> APPLIED
+  │                                                  │        写 G+0xF0/0xF1 硬件门控
+  │                                                  │        ──▶ cp_event_done (0x004B55B4):
+  │                                                  │             APPLIED -> IDLE, 回 AP 0xF000
+  │                                                  └─ 忙碌:
+  │                                                       ├─ DEFERRED + WAKE -> 丢弃(不占新环槽)
+  │                                                       └─ 预留重试环槽 -> QUEUED -> DEFERRED (清 G+0xF1 bit0)
+  │                                                           └─ worker_done / release_clear 空闲时发 WAKE 重入
+  └─ bridge_exit_still (0x0338DB78)
+       强制发 want=0 给 bridge_shooting，确认返回 0 后恢复 sp -= 0x850 继续原生退出
+```
+
+### 运行时抓拍与防泄漏钩子
+
+- **`cp_prequeue_*`（`0x00481B52/66/76`）**：拦截 `capture_type == 2`（预缓存帧），改走原生 `timeshift_queue`（`0x00B15D99`），避免在半按阶段错误触发写卡通知或低分辨率别名冲突。
+- **`cp_capture_done_token`（`0x00B15EA0`）+ `cp_pool_allocate_clear`（`0x00B0989C`）**：阶段 4 早期完成 VDF 后在 500 槽 64 位原子表（`0x02880040`）登记 `(frame, tag)`；阶段 6 精确 CAS 认领后走原生 job 打包；句柄重新分配时清零对应槽位防旧令牌串用。
+- **`precache_exposure_filter`（`0x00B17422`）**：复用同一纯函数 `pc_is_precache_frame()` 抑制预缓存帧触发存取红灯。
+- **`raw_pressure_owner`（`0x00B11F46`）**：在 `native_cp_prune` 之后检查 RAW 池压力，防止未压缩 RAW 长时间半按把缓冲打爆。
+- **`pair_mark` / `pair_stop_*` / `pair_fallback`（`0x00458AC4/E7C/EE2`, `0x00AE23DA`）**：用 64 位原子 CAS 维护 `(owner, bitmap[0..12])` 接收器配对状态，修复四核 SMP 并发竞争与松键后残余接收器泄漏。
+
+---
+
+## 4. 模块与代码索引
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/looks/looktool/fixedarena.py` | `A7_FIXED` 代码/状态槽位与低址跳板窗统一分配与合法性校验 |
+| `src/precapture/native/pc_types.h` | 固定宽度 ABI 结构体、单位化常量、状态枚举与 14 条 `_Static_assert` |
+| `src/precapture/native/pc_core.h`, `pc_core.c` | 无 libc 纯 C11 核心（状态机、500ms 表、800ms 钳位、RAW 压力、原子令牌与配对） |
+| `src/precapture/native/cp_hooks.c`, `cp_stubs.S`, `cp_link.ld` | CP 侧钩子逻辑与极薄 ARM Thumb-2 ABI 适配桩（链接至 `0x02701000`） |
+| `src/precapture/native/ap_bridge.c`, `ap_stubs.S`, `ap_link.ld` | AP 侧桥接与模式退出桩（链接至 `0x051A6D00`） |
+| `src/precapture/build_native.py` | 版本无关 `zig cc` 交叉编译器封装（不锁定 Zig 版本，动态读 ELF `.symtab`） |
+| `src/precapture/patch.py` | AP/CP 文件级预像校验补丁、跳板拼装、64 B `state_init` 与精确逆向自检 |
+| `src/desktopapp/firmwarefeatures.py` | 组合依赖校验、电子快门自定义声音互斥门控、`Composition` 单字节冲突检查 |
+| `dev/offline_audit/test_precapture_core.c` | 宿主机 ASan+UBSan+`llvm-cov` C11 单元测试（由 `check_native.sh` 执行） |
+| `dev/offline_audit/Precapture.tla`, `.cfg` | AP↔CP 协议与 `fastoff`/模式退出不变量的 TLA+ 模型（`warpspec` 检验） |
+| `dev/desktop/test_precapture_native.py` | Unicorn ARMv7-A/AArch64 指令级执行、callee-saved 寄存器与栈平衡测试 |
+| `dev/desktop/test_precapture_integration.py` | 共享 `A7_FIXED` 底座、独立/共存构建与逆向回退集成测试 |
+
+---
+
+## 5. 构建与离线验证命令
+
+工具链要求：本机安装任意支持 `zig cc` 的 Zig 版本（如 `brew install zig`，已在 `0.17.1` 验证）或通过 `A7C2_ZIG` / `--zig` 指定路径。
+
+```bash
+# 1. C11 宿主机 ASan + UBSan + 覆盖率审计
+bash dev/offline_audit/check_native.sh
+
+# 2. TLA+ 状态机形式化验证（需 warpspec 或 TLC）
+warpspec check dev/offline_audit/Precapture.tla dev/offline_audit/Precapture.cfg
+
+# 3. Unicorn ARM/ARM64 ABI 与集成测试
+PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
+  dev/desktop/test_firmware_features.py \
+  dev/desktop/test_fixed_bank_gamma.py \
+  dev/desktop/test_precapture_native.py \
+  dev/desktop/test_precapture_integration.py \
+  dev/offline_audit -q
+
+# 4. 生成包含预拍摄的离线候选固件（自动失效 WBI，不含电子快门自定义声音）
+.venv/bin/python dev/firmware/build.py /path/to/official-2.01/BODYDATA.DAT \
+  --output /tmp/a7c2-precapture-out --precapture --vertical --whitebalance --ssh
+```
+
+### 已完成离线证据 vs 未完成实机验收
+
+- **已验证（离线）**：
+  - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（25/25）、97.94% 行覆盖（333/340）。
+  - `Precapture.tla` 全状态空间检验通过（473 状态、168 独立状态、深度 13，0 反例）。
+  - Unicorn 对 `zig 0.17.1` 编译产物实测确认 `time_idx=14 -> 500ms`、AF-ON 归一半按、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner` 与低址跳板 ABI 均通过。
+  - 官方 2.01 `BODYDATA.DAT` 的三种组合（全功能共存、FL23+预拍、纯预拍）全部通过 `Composition` 零冲突检查、`WBI2 -> WBI3` 单字节审计、`e2fsck` 及 `fixedbankcode.inspect()`。
+- **未验证（实机）**：实机冷启动、长时间半按发热/功耗实测、RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合、以及与电子快门自定义声音的并发。
+
+---
+
+## 6. 致谢与许可边界
+
+本模块针对 Sony ILCE-7CM2 2.01 原生预拍摄引擎与生命周期修复的逆向研究来源于 [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture)（作者 **cjryrx**）。本仓库在其基础上进行了 `A7_FIXED` 内存重定位、C11 核心重构、SMP 原子加固、500ms 菜单档位恢复与组合安全门控，不暗示原作者认可，仅限非商业研究学习。

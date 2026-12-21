@@ -120,7 +120,7 @@ USB 只写版本资料，不再通过旧恢复计划改写 AP／CP，也不从�
 沿用当前工具签名。直接刷索尼原签名包另需恢复原厂授信；降版本号不能代替授信恢复。
 此修复仅做离线事务和实际 EXE 按钮派发检查，未操作相机或验收完整卡刷恢复。
 
-[首页](../../README.zh-CN.md) · [English](../en/development.md)
+[首页](../../README.zh-CN.md) · [English](../en/development.md) · [预拍摄技术文档](precapture.md) · [硬件架构参考](hardware-architecture.md)
 
 这一篇是给维护者和 AI 的唯一总览。先读 [AGENTS.md](../../AGENTS.md)：那里是不能违反的规则。本页讲代码怎么组织、怎么协作；细节请直接看本页指向的代码。
 

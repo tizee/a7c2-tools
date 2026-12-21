@@ -133,7 +133,7 @@ named `BODYDATA.DAT` is protected from output replacement before any cleanup sta
 Version remains 3.10, with no new validation hashes or camera/SD access.
 
 
-[Home](../../README.md) · [简体中文](../zh-CN/development.md)
+[Home](../../README.md) · [简体中文](../zh-CN/development.md) · [Pre-capture](precapture.md) · [Hardware Architecture](hardware-architecture.md)
 
 One overview for maintainers and AI agents. Read [AGENTS.md](../../AGENTS.md) first: it holds the rules that must not be broken. This page explains how the code fits together; for details, read the code it points to.
 

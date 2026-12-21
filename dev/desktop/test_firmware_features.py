@@ -87,15 +87,19 @@ def test_gui_precapture_option_and_sound_coexistence(tmp_path):
         view.close()
 
 
-def test_precapture_zig_falls_back_to_bundled_ziglang(monkeypatch):
-    """Finding 21: find_zig_command() must fall back to bundled ziglang when PATH has no zig."""
+def test_precapture_zig_prefers_bundled_ziglang_deterministically(monkeypatch):
+    """Finding 21 & 23: find_zig_command() prefers bundled ziglang over PATH zig for reproducible output."""
     import shutil
     from precapture import build_native
 
     monkeypatch.delenv('A7C2_ZIG', raising=False)
-    monkeypatch.setattr(shutil, 'which', lambda _name: None)
+    # Even if PATH contains another zig, default resolution picks bundled ziglang first.
+    monkeypatch.setattr(shutil, 'which', lambda _name: '/opt/fake/zig')
     cmd = build_native.find_zig_command()
-    assert cmd and ('zig' in cmd[0] or 'ziglang' in ' '.join(cmd))
+    assert cmd and 'ziglang' in ' '.join(cmd)
+    # Explicit A7C2_ZIG / --zig still overrides bundled ziglang when requested.
+    monkeypatch.setattr(shutil, 'which', lambda name: cmd[0] if name == 'custom-zig' else None)
+    assert build_native.find_zig_command('custom-zig') == [cmd[0]]
 
 
 def test_precapture_sound_mute_guard_checks_full_20_byte_window():

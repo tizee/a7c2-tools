@@ -2,6 +2,7 @@
 import io
 import math
 import os
+import shutil
 import stat
 import struct
 import subprocess
@@ -82,7 +83,13 @@ def test_fixedregion_standalone_state_init_roundtrip():
 
 def test_single_source_of_truth_state_init_and_allocator_relink(tmp_path, monkeypatch):
     """Finding 5: Python initial_state_bytes() matches C pc_ctx_init(), and ELF follows fixedarena."""
-    zig_cmd = build_native.find_zig_command()
+    # Host executable linking against system libc uses host clang/cc (or PATH zig) rather than
+    # bundled ziglang 0.13.0 which cannot link host macOS 26 binaries.
+    host_cc = (
+        [shutil.which('clang')] if shutil.which('clang')
+        else [shutil.which('cc')] if shutil.which('cc')
+        else ([shutil.which('zig'), 'cc'] if shutil.which('zig') else [*build_native.find_zig_command(), 'cc'])
+    )
     dump_c = tmp_path / 'dump_ctx.c'
     dump_c.write_text(
         '#include <stdio.h>\n'
@@ -100,7 +107,7 @@ def test_single_source_of_truth_state_init_and_allocator_relink(tmp_path, monkey
     env['ZIG_LOCAL_CACHE_DIR'] = str(tmp_path / 'zig-local')
     subprocess.run(
         [
-            *zig_cmd, 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+            *host_cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
             '-I', str(build_native.NATIVE_DIR),
             str(build_native.NATIVE_DIR / 'pc_core.c'),
             str(dump_c),
@@ -355,3 +362,19 @@ def test_real_official_201_production_compose_matrix(tmp_path, official_201_bund
         audit = firmwarewbi.audit_packaged_wbi(reader, wbi_src)
         assert audit['phase'] == 'R5_ONE_BYTE_RECIPE_AND_CRC_VERIFIED'
         assert audit['changed_offsets'] == [3]
+
+
+def test_compose_rejects_tampered_sound_mute_guard(tmp_path, official_201_bundle):
+    """N1: firmwarefeatures.compose() must enforce verify_sound_mute_guard() at 0x39354E..0x393562."""
+    import precapture as pc_mod
+
+    tampered = dict(official_201_bundle['current'])
+    cp = bytearray(tampered['cpapp-b.bin'])
+    cp[pc_mod.CP_PREBUFFER_MUTE_GUARD_OFFSET] ^= 0x01
+    tampered['cpapp-b.bin'] = bytes(cp)
+    args = dict(
+        workspace=str(tmp_path / 'tampered-guard'),
+        precapture=True, custom_looks=False, fl23=False, vertical=False, whitebalance=False, sound=False,
+    )
+    with pytest.raises(ValueError, match='mute guard'):
+        firmwarefeatures.compose(tampered, official_201_bundle['records'], args)

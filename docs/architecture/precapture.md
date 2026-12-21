@@ -157,7 +157,7 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
 
 ## 5. 构建与离线验证命令
 
-工具链要求：本机安装任意支持 `zig cc` 的 Zig 版本（如 `brew install zig`，已在 `0.17.1` 验证）或通过 `A7C2_ZIG` / `--zig` 指定路径。
+工具链要求：默认优先使用随环境内置的 `ziglang`（由 `uv.lock` 统一管理，确保 CLI、终端启动、Finder 启动与打包 `.app` 生成完全一致的固件字节），若未安装 `ziglang` 则回退至 `PATH` 中的 `zig`；开发者也可通过 `--zig` 或 `A7C2_ZIG` 显式覆盖编译器（代码不锁定具体版本号）。
 
 ```bash
 # 1. C11 宿主机 ASan + UBSan + 覆盖率审计

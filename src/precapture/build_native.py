@@ -6,10 +6,12 @@ linked ELF `.symtab` rather than pinning exact compiler versions or machine-code
 hashes.
 """
 from functools import lru_cache
+import importlib.util
 from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from elftools.elf.elffile import ELFFile
@@ -44,23 +46,37 @@ COMMON_CFLAGS = (
 )
 
 
+def _bundled_zig_command():
+    spec = importlib.util.find_spec('ziglang')
+    if spec is None:
+        return None
+    for folder in spec.submodule_search_locations or []:
+        binary = Path(folder) / ('zig.exe' if os.name == 'nt' else 'zig')
+        if binary.is_file():
+            return [str(binary.resolve())]
+    return [sys.executable, '-m', 'ziglang']
+
+
 def find_zig_command(zig=None):
-    """Locate a working `zig` command via explicit arg, A7C2_ZIG, PATH, or bundled ziglang."""
+    """Locate a working `zig` command deterministically across CLI, GUI, and packaged app.
+
+    Order: explicit `--zig` / `A7C2_ZIG` override -> bundled `ziglang` (ensures CLI,
+    Finder launch, and frozen `.app` emit identical firmware bytes) -> `PATH` `zig`.
+    No Zig version string is hardcoded; entry symbols are resolved from ELF `.symtab`.
+    """
     explicit = str(zig) if zig else (os.environ.get('A7C2_ZIG') or '')
     if explicit:
         resolved = shutil.which(explicit) or str(Path(explicit).expanduser().resolve())
         if not Path(resolved).is_file():
             raise FileNotFoundError('zig 可执行文件不存在：' + resolved)
         return [resolved]
+    bundled = _bundled_zig_command()
+    if bundled is not None:
+        return bundled
     try:
         return nativebuild.zig_command()
     except ValueError as exc:
-        raise FileNotFoundError('未找到 zig 编译器（PATH 与内置 ziglang 均不可用）；请安装 zig 或设置 A7C2_ZIG') from exc
-
-
-def find_zig(zig=None):
-    """Return the resolved `zig` executable path (without pinning a specific version)."""
-    return find_zig_command(zig)[0]
+        raise FileNotFoundError('未找到 zig 编译器（内置 ziglang 与 PATH 均不可用）；请安装 zig 或设置 A7C2_ZIG') from exc
 
 
 def _extract_elf(elf_path, expected_va, max_bytes, required_symbols, *, thumb=False):

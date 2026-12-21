@@ -6,6 +6,7 @@ from pathlib import Path
 
 def options(args):
     from .firmwaresound import selection
+    # Validate custom_sound arguments early (raises on invalid file/selection).
     selection(args)
     custom=bool(args.get('custom_looks',bool(args.get('preset_pack') or args.get('looks'))))
     if args.get('voice_cleanup') is False:
@@ -177,6 +178,8 @@ def compose(current,records,args):
         composition.apply('precapture-cp',{'cpapp-b.bin':cp_pc})
         target.update(composition.current)
         precapture_meta['cp']=cp_pc_meta
+    if compiled_pc:
+        pc_mod.verify_sound_mute_guard(target['cpapp-b.bin'])
     return target,wanted,selected,files,dict(features=features,stages=composition.rows,
         fixed_creative_looks=fixed,fixed_look_storage=fixed_storage,precapture=precapture_meta,
         custom_shutter_sound=custom_sound,

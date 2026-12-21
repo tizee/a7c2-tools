@@ -82,7 +82,7 @@ def test_fixedregion_standalone_state_init_roundtrip():
 
 def test_single_source_of_truth_state_init_and_allocator_relink(tmp_path, monkeypatch):
     """Finding 5: Python initial_state_bytes() matches C pc_ctx_init(), and ELF follows fixedarena."""
-    zig_bin = build_native.find_zig()
+    zig_cmd = build_native.find_zig_command()
     dump_c = tmp_path / 'dump_ctx.c'
     dump_c.write_text(
         '#include <stdio.h>\n'
@@ -100,7 +100,7 @@ def test_single_source_of_truth_state_init_and_allocator_relink(tmp_path, monkey
     env['ZIG_LOCAL_CACHE_DIR'] = str(tmp_path / 'zig-local')
     subprocess.run(
         [
-            zig_bin, 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+            *zig_cmd, 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
             '-I', str(build_native.NATIVE_DIR),
             str(build_native.NATIVE_DIR / 'pc_core.c'),
             str(dump_c),
@@ -315,11 +315,11 @@ def test_real_official_201_production_compose_matrix(tmp_path, official_201_bund
     expected_code_va, expected_code_cap = fixedarena.slot_code_va('precapture')
     assert meta['precapture']['cp']['cp_code_va'] == expected_code_va
     assert meta['precapture']['cp']['cp_code_bytes'] <= expected_code_cap
-    # Stock CP pre-buffer shutter-sound mute guard (VA 0x0049B552 / file 0x393552):
-    # capture_type == 2 && frame[0x66EC] == -1 -> beq +170 (skip shutter sound during half-press).
-    stock_mute_guard = bytes.fromhex('2058022804d146f2ec602058013055d0')
-    assert current['cpapp-b.bin'][0x393552:0x393562] == stock_mute_guard
-    assert target['cpapp-b.bin'][0x393552:0x393562] == stock_mute_guard
+    # Stock CP pre-buffer shutter-sound mute guard (VA 0x0049B54E..0x0049B562 / file 0x39354E..0x393562, 20 B):
+    # movw r0,#0x66e8; ldr r0,[r4,r0]; cmp r0,#2; bne +8; movw r0,#0x66ec; ldr r0,[r4,r0]; adds r0,#1; beq +170
+    import precapture as pc_mod
+    pc_mod.verify_sound_mute_guard(current['cpapp-b.bin'])
+    pc_mod.verify_sound_mute_guard(target['cpapp-b.bin'])
 
     if extra_args['custom_looks']:
         fixedbankcode.inspect(target['cpapp-b.bin'])

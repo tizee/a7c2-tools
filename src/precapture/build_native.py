@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 from elftools.elf.elffile import ELFFile
-from looktool import fixedarena
+from looktool import fixedarena, nativebuild
 
 NATIVE_DIR = Path(__file__).resolve().parent / 'native'
 
@@ -44,15 +44,23 @@ COMMON_CFLAGS = (
 )
 
 
+def find_zig_command(zig=None):
+    """Locate a working `zig` command via explicit arg, A7C2_ZIG, PATH, or bundled ziglang."""
+    explicit = str(zig) if zig else (os.environ.get('A7C2_ZIG') or '')
+    if explicit:
+        resolved = shutil.which(explicit) or str(Path(explicit).expanduser().resolve())
+        if not Path(resolved).is_file():
+            raise FileNotFoundError('zig 可执行文件不存在：' + resolved)
+        return [resolved]
+    try:
+        return nativebuild.zig_command()
+    except ValueError as exc:
+        raise FileNotFoundError('未找到 zig 编译器（PATH 与内置 ziglang 均不可用）；请安装 zig 或设置 A7C2_ZIG') from exc
+
+
 def find_zig(zig=None):
-    """Locate a working `zig` executable without pinning a specific version."""
-    candidate = str(zig) if zig else (os.environ.get('A7C2_ZIG') or shutil.which('zig') or '')
-    if not candidate:
-        raise FileNotFoundError('未找到 zig 编译器；请安装 zig（如 brew install zig）或设置 A7C2_ZIG')
-    resolved = shutil.which(candidate) or str(Path(candidate).expanduser().resolve())
-    if not Path(resolved).is_file():
-        raise FileNotFoundError('zig 可执行文件不存在：' + resolved)
-    return resolved
+    """Return the resolved `zig` executable path (without pinning a specific version)."""
+    return find_zig_command(zig)[0]
 
 
 def _extract_elf(elf_path, expected_va, max_bytes, required_symbols, *, thumb=False):
@@ -97,13 +105,14 @@ def _extract_elf(elf_path, expected_va, max_bytes, required_symbols, *, thumb=Fa
 @lru_cache(maxsize=4)
 def compile_precapture(zig=None):
     """Compile CP (ARMv7-A Thumb-2) and AP (AArch64) precapture payloads via zig cc."""
-    zig_bin = find_zig(zig)
-    version = subprocess.check_output([zig_bin, 'version'], text=True).strip()
+    zig_cmd = find_zig_command(zig)
+    base_env = nativebuild.zig_environment()
+    version = subprocess.check_output([*zig_cmd, 'version'], env=base_env, text=True).strip()
     code_va, code_cap = fixedarena.slot_code_va('precapture')
     state_va, state_cap = fixedarena.slot_state_va('precapture')
     with tempfile.TemporaryDirectory(prefix='a7c2-precapture-cc-') as td:
         work = Path(td)
-        env = os.environ.copy()
+        env = base_env.copy()
         env['ZIG_GLOBAL_CACHE_DIR'] = str(work / 'zig-global')
         env['ZIG_LOCAL_CACHE_DIR'] = str(work / 'zig-local')
 
@@ -115,7 +124,7 @@ def compile_precapture(zig=None):
 
         cp_elf = work / 'cp_precapture.elf'
         cp_cmd = [
-            zig_bin, 'cc', '-target', 'arm-freestanding-eabi', '-mcpu=cortex_a9', '-mthumb',
+            *zig_cmd, 'cc', '-target', 'arm-freestanding-eabi', '-mcpu=cortex_a9', '-mthumb',
             *COMMON_CFLAGS,
             f'-DPC_CODE_BASE_VA=0x{code_va:08X}U',
             f'-DPC_STATE_BASE_VA=0x{state_va:08X}U',
@@ -132,7 +141,7 @@ def compile_precapture(zig=None):
 
         ap_elf = work / 'ap_precapture.elf'
         ap_cmd = [
-            zig_bin, 'cc', '-target', 'aarch64-freestanding-none',
+            *zig_cmd, 'cc', '-target', 'aarch64-freestanding-none',
             *COMMON_CFLAGS,
             '-I', str(NATIVE_DIR),
             str(NATIVE_DIR / 'pc_core.c'),

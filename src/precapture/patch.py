@@ -74,6 +74,26 @@ CP_TABLE_POINTERS = (
 
 THUMB_NOP = bytes.fromhex('00bf')
 
+# Stock CP shutter-sound pre-buffer mute guard at VA 0x0049B54E..0x0049B562
+# (file offset 0x39354E..0x393562):
+#   movw r0,#0x66e8; ldr r0,[r4,r0]; cmp r0,#2; bne +8;
+#   movw r0,#0x66ec; ldr r0,[r4,r0]; adds r0,#1; beq 0x0049B60E
+CP_PREBUFFER_MUTE_GUARD_OFFSET = 0x39354E
+CP_PREBUFFER_MUTE_GUARD_BYTES = bytes.fromhex('46f2e8602058022804d146f2ec602058013055d0')
+
+
+def verify_sound_mute_guard(cp_bytes):
+    """Fail-fast check that stock CP pre-buffer shutter-sound mute guard is intact."""
+    end = CP_PREBUFFER_MUTE_GUARD_OFFSET + len(CP_PREBUFFER_MUTE_GUARD_BYTES)
+    if len(cp_bytes) < end:
+        raise ValueError('CP image truncated before pre-buffer shutter-sound mute guard')
+    actual = bytes(cp_bytes[CP_PREBUFFER_MUTE_GUARD_OFFSET:end])
+    if actual != CP_PREBUFFER_MUTE_GUARD_BYTES:
+        raise ValueError(
+            f'Stock CP pre-buffer shutter-sound mute guard altered at {hex(CP_PREBUFFER_MUTE_GUARD_OFFSET)}: '
+            f'got {actual.hex()}, expected {CP_PREBUFFER_MUTE_GUARD_BYTES.hex()}'
+        )
+
 
 def initial_state_bytes():
     """Return the exact 64-byte initial pc_ctx_t copied to A7_FIXED STATE_START at boot."""

@@ -85,3 +85,33 @@ def test_gui_precapture_option_and_sound_coexistence(tmp_path):
         assert view.local_precapture_note.isHidden()
     finally:
         view.close()
+
+
+def test_precapture_zig_falls_back_to_bundled_ziglang(monkeypatch):
+    """Finding 21: find_zig_command() must fall back to bundled ziglang when PATH has no zig."""
+    import shutil
+    from precapture import build_native
+
+    monkeypatch.delenv('A7C2_ZIG', raising=False)
+    monkeypatch.setattr(shutil, 'which', lambda _name: None)
+    cmd = build_native.find_zig_command()
+    assert cmd and ('zig' in cmd[0] or 'ziglang' in ' '.join(cmd))
+
+
+def test_precapture_sound_mute_guard_checks_full_20_byte_window():
+    """Finding 22: verify_sound_mute_guard() checks full 0x39354E..0x393562 including movw #0x66e8."""
+    import precapture as pc_mod
+
+    off = pc_mod.CP_PREBUFFER_MUTE_GUARD_OFFSET
+    guard = pc_mod.CP_PREBUFFER_MUTE_GUARD_BYTES
+    assert off == 0x39354E and len(guard) == 20
+    cp = bytearray(off + len(guard) + 16)
+    cp[off:off + len(guard)] = guard
+    pc_mod.verify_sound_mute_guard(cp)
+    # Tampering the opening movw r0,#0x66e8 (byte 0 at 0x39354E) must fail loudly.
+    cp[off] ^= 0x01
+    with pytest.raises(ValueError, match='mute guard'):
+        pc_mod.verify_sound_mute_guard(cp)
+    # Truncated CP must fail loudly.
+    with pytest.raises(ValueError, match='truncated'):
+        pc_mod.verify_sound_mute_guard(bytes(16))

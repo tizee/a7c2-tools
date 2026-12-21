@@ -20,7 +20,7 @@ def test_local_firmware_dependencies_and_mandatory_voice_cleanup(app):
     assert view.local_ssh.text()=='加入索尼云创内置接口'
     assert view.local_looks.text()=='应用自定义外观'
     assert not any(key in view.fields for key in ('firmware_client_key','firmware_signing_private','firmware_signing_public','ssh_update_private','ssh_host_public'))
-    assert not view.nav_items[2].isHidden() and view.nav_items[2].text()=='一键恢复'
+    assert not view.nav_items['recovery'].isHidden() and view.nav_items['recovery'].text()=='一键恢复'
     assert view.firmware_args()['automatic_identity']
     view.local_ssh.setChecked(True)
     assert view.firmware_args()['custom_looks'] and view.firmware_args()['ssh']

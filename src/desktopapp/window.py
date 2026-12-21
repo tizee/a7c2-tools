@@ -557,7 +557,7 @@ class Window(W.QMainWindow):
         self.local_voice.setChecked(True);self.local_voice.setEnabled(False)
         self.local_ssh=W.QCheckBox('加入索尼云创内置接口');self.local_ssh.setChecked(True)
         self.local_ssh.setToolTip('需要先应用自定义外观。')
-        self.local_precapture=W.QCheckBox('加入预拍摄（实验功能：500ms 默认／800ms 上限，仅半按触发）')
+        self.local_precapture=W.QCheckBox('加入预拍摄（实验功能：500ms 默认／800ms 上限，支持三档触发）')
         self.local_precapture.setChecked(False)
         self.local_precapture.setToolTip('与电子／机械快门声音共存（原厂 0x0049B54E..0x0049B562 守卫在半按预缓存期跳过发声）；尚未完成实机验收。')
         layout.addWidget(self.local_looks)

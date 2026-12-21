@@ -21,7 +21,7 @@
 
 | 策略 | 实现位置 | 工程目的 |
 | --- | --- | --- |
-| **仅半按快门触发（禁 AF-ON 触发）** | `src/precapture/native/ap_bridge.c` (`bridge_shooting`) | 平时用 AF-ON 持续追焦、构图时零额外预拍功耗，只在准备按快门前短时半按才缓存。 |
+| **完整开放原厂 3 档触发方式** | `src/precapture/native/ap_bridge.c` (`bridge_shooting`) + `pc_core.c` (`pc_pair_mark`) | 透传原厂菜单全部 3 档触发：`0 = Both Valid (0x40)`、`1 = Shutter Half Press (0x10)`、`2 = AF-ON (0x20)`（已在官方 2.01 CP `0x004B51D0..0x004B5340` 核对），不强行覆写用户菜单；CP 接收器 64 位原子配对同步覆盖 `0x11` / `0x21` / `0x41` 三档，防止松键顺序遗漏停止消息。 |
 | **恢复真实 500ms 档位 + 800ms 硬上限** | `src/precapture/native/pc_core.c` (`PC_TIME_TABLE_MS`, `pc_clamp_window_ms`) | 修复上游研究补丁把索引 14 从 500ms 暗改为 800ms 的问题；默认高能效窗口 500ms（约 5 帧 @10fps），相比 800ms 降低约 35–40% 缓冲驻留与写卡发热，同时将任何更高请求安全钳位在 800ms。 |
 | **RAW 内存池水位主动丢旧帧** | `src/precapture/native/pc_core.c` (`pc_should_discard_raw`) | 按压缩/无损/未压缩 RAW 权重（1/2/4）监控原生池 `0x01A3F380`，加入无符号减法防下溢保护，余量不足 `2 × weight` 时调用 `native_cp_discard` 主动淘汰最老缓存帧。 |
 | **模式退出强制关闸 + 原厂声音守卫共存** | `ap_stubs.S` (`bridge_exit_still`) + 原厂 CP `0x0049B54E..0x0049B562` | 离开照片模式前同步发 `0x4173` 关闭预拍；电子/机械快门自定义声音与预拍摄零字节冲突，构建期强制校验原厂 `0x0049B54E..0x0049B562`（20 B）半按预缓存静音守卫完整保留。 |
@@ -79,10 +79,9 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
   │    ── IPC 0x4172 (16B) ──────────────────────▶ cp_setting (table 0x010FC670)
   │                                                  pc_apply_setting: 仅 IDLE 时暂存 staged_*
   ├─ bridge_shooting (0x0352D56C)
-  │    1. 强制把触发器归一为半按(1), 禁 AF-ON
-  │    2. 加 model_lock 读当前模式 (非照片档强制 want=0)
-  │    3. 发 0x4172 同步参数
-  │    4. ── IPC 0x4173 (12B) ───────────────────▶ cp_fastoff (table 0x010FC684)
+  │    1. 加 model_lock 读当前模式（非照片档强制 want=0）与时间/触发菜单索引（0..2 全部透传）
+  │    2. 发 0x4172 同步参数（Both=0x40 / Half-press=0x10 / AF-ON=0x20）
+  │    3. ── IPC 0x4173 (12B) ───────────────────▶ cp_fastoff (table 0x010FC684)
   │                                                  ├─ 若满足 fastoff 11 项空闲条件 -> 直回 0xF000
   │                                                  └─ 否则 pc_cp_shooting_entry:
   │                                                       IDLE -> QUEUED, 递增 gen
@@ -185,10 +184,10 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 - **已验证（离线）**：
   - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（31/31）、96.94% 行覆盖（443/457），包含 `PC_PENDING_CLAIMING` 生产者 CAS 互斥、不可变 `pc_reply_t` 单点释放快照与带分配纪元防 ABA 的统一 VDF 所有权核心。
   - `Precapture.tla`（11,273 生成状态、2,940 独立状态、深度 23）与 `PrecaptureVdf.tla`（34,651 生成状态、10,602 独立状态、深度 47，无合成回退守卫，覆盖 `FallbackPreservesStage6`、`Stage6EmptyEntersNative`、`EarlyJobOnlyAtStage6`、`EarlyAtMostOneFinish`、`NoStaleClaim`）在 `warpspec` 与 `TLC` 双引擎下 0 反例通过，并通过阶段 6 跳过空槽、回退写 `CONSUMED`、无纪元空槽 ABA、缺失 owner 守卫、旧 generation 事件及回包串号/重复释放等突变测试。
-  - Unicorn 对实际编译产物、官方 2.01 `0x00B15EA4..0x00B15EB2` 原生 continuation 以及独立双栈双上下文抢占实验实测确认：`time_idx=14 -> 500ms`、AF-ON 归一半按、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离、正常提前路径 `job@stage=[6]`、门关闭回退保留上游 `finish=2, job=2, job@stage=[4, 6]`、首次读槽后 / `device_state_getter` 前 / `vtbl+0x1C` 后 / `RESERVED` 内抢占均保持 `VDF=1, job=1`、CAS 前实时 `cp_pool_allocate_clear` 重分配零旧槽污染且新帧正常完成、普通非预拍帧保持原生路径，以及补丁内 `frame` 零越界读（`UC_HOOK_MEM_READ` 实测）。
+  - Unicorn 对实际编译产物、官方 2.01 `0x00B15EA4..0x00B15EB2` 原生 continuation 以及独立双栈双上下文抢占实验实测确认：`time_idx=14 -> 500ms`、三档触发菜单索引 `0/1/2` 原样透传（不覆写用户菜单）、CP 接收器配对全覆盖 `0x11 / 0x21 / 0x41`、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离、正常提前路径 `job@stage=[6]`、门关闭回退保留上游 `finish=2, job=2, job@stage=[4, 6]`、首次读槽后 / `device_state_getter` 前 / `vtbl+0x1C` 后 / `RESERVED` 内抢占均保持 `VDF=1, job=1`、CAS 前实时 `cp_pool_allocate_clear` 重分配零旧槽污染且新帧正常完成、普通非预拍帧保持原生路径，以及补丁内 `frame` 零越界读（`UC_HOOK_MEM_READ` 实测）。
   - 完整候选固件构建（`dev/firmware/build.py`，含 `e2fsck`、`WBI2 -> WBI3` 单字节审计与 `0x39354E..0x393562` 守卫校验）：通过独立预拍、预拍+外观+FL23、预拍+外观+FL23+竖屏+白平衡+默认声音（`--sound`）三组全量构建。
   - 生产组合矩阵测试（`firmwarefeatures.compose()`，不含 `e2fsck`）：通过独立预拍、预拍+外观+FL23、以及预拍+外观+FL23+竖屏+白平衡+电子与机械双选自定义声音（`selection='both'`），全部通过 `Composition` 零冲突检查、`fixedbankcode.inspect()`、`0x39354E..0x393562` 守卫校验、Python/C `pc_ctx_init()` 64 字节一致及代码槽 + 状态槽（含 Unicorn 启动桩）全链路重定位校验。
-- **未验证（实机）**：实机冷启动、长时间半按发热/功耗实测、门关闭场景成片、RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及预拍摄半按静音 + 全按电子快门自定义声音的实机听感与并发流畅度。
+- **未验证（实机）**：实机冷启动、长时间半按发热/功耗实测、三档触发（尤其 `Both Valid = 0x41` 交叉松键顺序）、门关闭场景成片、RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及预拍摄半按静音 + 全按电子快门自定义声音的实机听感与并发流畅度。
 
 ---
 

@@ -21,7 +21,7 @@ def main():
     parser.add_argument('--sound',action='store_true')
     parser.add_argument('--custom-looks',action='store_true',help='Enable six neutral custom slots when no preset is selected')
     parser.add_argument('--vertical',action='store_true',help='Build independent native portrait resources')
-    parser.add_argument('--precapture',action='store_true',help='Enable experimental precapture over A7_FIXED (500ms default / 800ms cap, half-press only; requires zig)')
+    parser.add_argument('--precapture',action='store_true',help='Enable experimental precapture over A7_FIXED (500ms default / 800ms cap, all 3 native trigger modes)')
     parser.add_argument('--zig',type=Path,help='Optional path to zig executable (any version supporting zig cc)')
     parser.add_argument('--no-default-looks',action='store_true')
     parser.add_argument('--signing-private-key',type=Path)

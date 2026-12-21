@@ -21,12 +21,11 @@ static const uint32_t PC_TIME_TABLE_MS[PC_TIME_TABLE_LEN] = {
     100U, 200U, 300U, 400U, 500U, 600U, 700U, 800U, 900U, 1000U
 };
 
-/* Map IPC wire trigger_code (1..3, i.e. AP menu index + 1) to CP hardware G+0xF1 mask.
- * AP half-press-only policy selects menu index 1 -> IPC code 2 -> CP mask 0x10. */
+/* Map IPC wire trigger_code (1..3, i.e. AP menu index + 1) to CP hardware G+0xF1 mask. */
 static const uint32_t PC_TRIGGER_MASKS[PC_TRIGGER_MAX] = {
-    0x40U, /* IPC code 1 (menu index 0) */
-    0x10U, /* IPC code 2 (menu index 1: half-press-only default) */
-    0x20U  /* IPC code 3 (menu index 2) */
+    PC_TRIGGER_MASK_BOTH,      /* IPC code 1 (menu index 0: Both Valid) */
+    PC_TRIGGER_MASK_HALFPRESS, /* IPC code 2 (menu index 1: Shutter Half Press) */
+    PC_TRIGGER_MASK_AFON       /* IPC code 3 (menu index 2: AF-ON) */
 };
 
 /* Exact reciprocal of 17 mod 2^32 for division by 68 without __aeabi_uidiv. */
@@ -420,7 +419,11 @@ void pc_token_clear(pc_token_slot_t *slot, uint32_t *alloc_seq) {
 }
 
 void pc_pair_mark(pc_pair_state_t *pair, uint32_t owner, uint32_t slot, uint8_t g_f1) {
-    if (pair == NULL || slot >= PC_PAIR_SLOT_COUNT || (g_f1 & 0x71U) != 0x11U) {
+    uint8_t mode = (uint8_t)(g_f1 & 0x71U);
+    uint32_t valid_mode = (mode == (PC_TRIGGER_MASK_HALFPRESS | 1U) ||
+                           mode == (PC_TRIGGER_MASK_AFON | 1U) ||
+                           mode == (PC_TRIGGER_MASK_BOTH | 1U)) ? 1U : 0U;
+    if (pair == NULL || slot >= PC_PAIR_SLOT_COUNT || valid_mode == 0U) {
         return;
     }
     uint32_t bit = 1U << slot;

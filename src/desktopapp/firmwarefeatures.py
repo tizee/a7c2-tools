@@ -139,7 +139,7 @@ def compose(current,records,args):
         composition.apply('precapture-ap',{'appFw.so':ap_pc})
         target.update(composition.current)
         precapture_meta=dict(zig_version=compiled_pc['zig_version'],ap=ap_pc_meta,
-                             default_window_ms=500,max_window_ms=800,trigger='halfpress_only',
+                             default_window_ms=500,max_window_ms=800,trigger='menu_selectable',
                              physical_tested=False)
     if features['fixed_looks']:
         from looktool import fixedarena

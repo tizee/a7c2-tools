@@ -279,19 +279,30 @@ static void test_tokens_pairs_and_fastoff(void) {
     memset(&pair, 0, sizeof pair);
     pc_pair_mark(NULL, 0xAAA0U, 0U, 0x11U);
     pc_pair_mark(&pair, 0xAAA0U, 13U, 0x11U); /* out of bounds */
-    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x01U);  /* wrong g_f1 gate */
+    /* Invalid/disabled G+0xF1 states must be ignored. */
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x00U);
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x01U);  /* enabled without trigger bit */
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x10U);  /* disabled half-press */
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x20U);  /* disabled AF-ON */
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x40U);  /* disabled Both */
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x31U);  /* invalid multi-bit trigger */
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x71U);  /* invalid multi-bit trigger */
     assert(pair.packed == 0U);
-    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x11U);
-    pc_pair_mark(&pair, 0xBBB0U, 3U, 0x11U);  /* different owner ignored while active */
-    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 1U);
-    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 1U, 0U) == 0U);
-    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 1U) == 0U);
-    assert(pc_pair_should_bypass(&pair, 0xBBB0U, 3U, 0U, 0U) == 0U);
-    pc_pair_consume(&pair, 0xBBB0U, 2U); /* wrong owner no-op */
-    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 1U);
-    pc_pair_consume(&pair, 0xAAA0U, 2U);
+    /* All 3 valid active trigger modes (0x11 half-press, 0x21 AF-ON, 0x41 Both) work. */
+    const uint8_t valid_modes[3] = {0x11U, 0x21U, 0x41U};
+    for (size_t i = 0U; i < 3U; ++i) {
+        pc_pair_mark(&pair, 0xAAA0U, 2U, valid_modes[i]);
+        pc_pair_mark(&pair, 0xBBB0U, 3U, valid_modes[i]); /* different owner ignored while active */
+        assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 1U);
+        assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 1U, 0U) == 0U);
+        assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 1U) == 0U);
+        assert(pc_pair_should_bypass(&pair, 0xBBB0U, 3U, 0U, 0U) == 0U);
+        pc_pair_consume(&pair, 0xBBB0U, 2U); /* wrong owner no-op */
+        assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 1U);
+        pc_pair_consume(&pair, 0xAAA0U, 2U);
+        assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 0U);
+    }
     pc_pair_consume(NULL, 0xAAA0U, 2U);
-    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 0U);
     assert(pc_pair_should_bypass(NULL, 0U, 0U, 0U, 0U) == 0U);
 
     pc_ctx_t ctx;

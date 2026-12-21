@@ -42,17 +42,20 @@
 #define PC_IPC_MAX_WINDOW_MS    1000U
 #define PC_TIME_TABLE_LEN       20U
 
-/* Trigger domains:
- * - AP menu index (0..2): 1 = half-press-only policy (PC_TRIGGER_MENU_HALFPRESS).
- * - IPC wire trigger_code (1..3): menu_index + 1 (half-press = code 2).
- * - CP hardware mask (G+0xF1 upper bits): code 1 -> 0x40, code 2 -> 0x10, code 3 -> 0x20.
- *   Half-press (code 2 -> mask 0x10) OR enabled bit (0x01) yields G+0xF1 == 0x11.
+/* Trigger domains (verified in official 2.01 cpapp-b.bin 0x004B51D0..0x004B5340):
+ * - AP menu index (0..2): 0 = Both Valid, 1 = Shutter Half Press, 2 = AF-ON.
+ * - IPC wire trigger_code (1..3): menu_index + 1.
+ * - CP hardware mask (G+0xF1 bits 4..6) OR enabled bit (0x01):
+ *     menu 0 -> IPC code 1 -> mask 0x40 (Both Valid)       -> active G+0xF1 = 0x41
+ *     menu 1 -> IPC code 2 -> mask 0x10 (Shutter HalfPress) -> active G+0xF1 = 0x11
+ *     menu 2 -> IPC code 3 -> mask 0x20 (AF-ON)            -> active G+0xF1 = 0x21
  */
 #define PC_TRIGGER_MIN              1U
-#define PC_TRIGGER_MENU_HALFPRESS   1U
-#define PC_TRIGGER_HALFPRESS        PC_TRIGGER_MENU_HALFPRESS
 #define PC_TRIGGER_MAX              3U
-#define PC_TRIGGER_DEFAULT_MASK     0x10U
+#define PC_TRIGGER_MASK_BOTH        0x40U
+#define PC_TRIGGER_MASK_HALFPRESS   0x10U
+#define PC_TRIGGER_MASK_AFON        0x20U
+#define PC_TRIGGER_DEFAULT_MASK     PC_TRIGGER_MASK_HALFPRESS
 
 /* Frame pointer alignment and epoch-tagged 5-state encoding in 64-bit pc_token_slot_t.
  * Valid CP frame pointers are non-zero and 4-byte aligned (bits [1:0] == 0):

@@ -103,13 +103,14 @@ class APHarness:
                 assert self.uc.reg_read(r) == v, f'AArch64 callee-saved mismatch {r}'
 
 
-def test_ap_bridge_500ms_restored_halfpress_and_mode_exit():
+def test_ap_bridge_500ms_restored_all_three_triggers_and_mode_exit():
     compiled = compile_precapture()
     h = APHarness(compiled['ap'])
 
     sent = []
+    trig_set_calls = []
     time_idx_val = [14]  # Index 14 -> 500ms (restored!)
-    trig_val = [2]       # Start on AF-ON (2); must be normalized to half-press (1)
+    trig_val = [2]       # AF-ON (2)
     mode_val = [2]       # Still mode
     opt_val = [0]
     reply_status = [0xF000]
@@ -130,8 +131,7 @@ def test_ap_bridge_500ms_restored_halfpress_and_mode_exit():
         hh.ret()
 
     def on_trig_set(hh):
-        trig_val[0] = hh.uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF
-        hh.uc.mem_write(hh.SCRATCH + 0x104, struct.pack('<I', trig_val[0]))
+        trig_set_calls.append(hh.uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF)
         hh.ret()
 
     h.hooks = {
@@ -160,15 +160,28 @@ def test_ap_bridge_500ms_restored_halfpress_and_mode_exit():
     assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 1
     assert len(sent) == 1
 
-    # 3. bridge_shooting normalizes AF-ON(2) -> half-press(1) and enables precapture in still mode
+    # 3. bridge_shooting preserves all 3 native menu trigger modes without overriding the menu:
+    #    menu 0 = Both (IPC code 1), menu 1 = Half-press (IPC code 2), menu 2 = AF-ON (IPC code 3).
+    for menu_idx, expected_ipc_code in ((0, 1), (1, 2), (2, 3)):
+        sent.clear()
+        trig_val[0] = menu_idx
+        h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', menu_idx))
+        h.uc.mem_write(req_addr, struct.pack('<3I', 85 + menu_idx, 0, 0))
+        h.call('bridge_shooting', req_addr, err_addr)
+        assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 0
+        assert trig_set_calls == [], 'bridge_shooting must not overwrite user trigger menu choice'
+        assert len(sent) == 2
+        assert struct.unpack('<BBHIII', sent[0][1]) == (5, 0, 0x4172, 85 + menu_idx, expected_ipc_code, 500)
+        assert struct.unpack('<BBHII', sent[1][1]) == (5, 0, 0x4173, 85 + menu_idx, 1)
+
+    # Invalid trigger index (>= 3) is rejected without sending IPC
     sent.clear()
+    h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', 3))
     h.uc.mem_write(req_addr, struct.pack('<3I', 88, 0, 0))
     h.call('bridge_shooting', req_addr, err_addr)
-    assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 0
-    assert trig_val[0] == 1
-    assert len(sent) == 2
-    assert struct.unpack('<BBHIII', sent[0][1]) == (5, 0, 0x4172, 88, 2, 500)
-    assert struct.unpack('<BBHII', sent[1][1]) == (5, 0, 0x4173, 88, 1)
+    assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 1
+    assert sent == []
+    h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', 1))
 
     # 4. Non-still mode forces enabled=0 even if flags request enable
     sent.clear()
@@ -342,22 +355,38 @@ def test_cp_compiled_thumb_via_a7_fixed_and_veneers():
     h.run(h.veneers['raw_pressure_owner'], regs={UC_ARM_REG_R0: owner})
     assert discarded == [(owner, 1)]
 
-    # 5. pair_mark -> pair_fallback -> pair_stop_bypass via low veneers (SMP-atomic 64-bit pair state)
-    h.uc.mem_write(0x01A533A4 + 0xF1, b'\x11')
+    # 5. pair_mark -> pair_fallback -> pair_stop_bypass across ALL 3 active trigger modes:
+    #    0x11 (half-press), 0x21 (AF-ON), 0x41 (both valid).
+    #    Redirect both normal_stop and bypass_stop to STOP so zero-filled bytes cannot slide between them.
     rec_owner = h.SCRATCH + 0x600
     rec_table = h.SCRATCH + 0x900
     h.uc.mem_write(rec_owner + 0x288, struct.pack('<I', 0))
     h.uc.mem_write(rec_table + (3 << 4) + 0x14, b'\x00')
+    fallback_hits = []
+    h.hooks[h.native_addrs['normal_stop']] = lambda hh: (fallback_hits.append('normal'), hh.uc.reg_write(UC_ARM_REG_PC, hh.STOP | 1))
+    h.hooks[h.native_addrs['bypass_stop']] = lambda hh: (fallback_hits.append('bypass'), hh.uc.reg_write(UC_ARM_REG_PC, hh.STOP | 1))
+    for g_f1_byte in (b'\x11', b'\x21', b'\x41'):
+        h.uc.mem_write(0x01A533A4 + 0xF1, g_f1_byte)
+        h.run(h.veneers['pair_mark'], regs={UC_ARM_REG_R4: rec_owner, UC_ARM_REG_R1: 3}, stop_at=h.native_addrs['emit'])
+        fallback_hits.clear()
+        h.run(h.veneers['pair_fallback'],
+              regs={UC_ARM_REG_R6: 0, UC_ARM_REG_R10: rec_owner, UC_ARM_REG_R5: 3, UC_ARM_REG_R4: rec_table},
+              stop_at=h.STOP)
+        assert fallback_hits == ['bypass'], f'Expected bypass for G+0xF1={g_f1_byte.hex()}, got {fallback_hits}'
+        h.run(h.veneers['pair_stop_bypass'], regs={UC_ARM_REG_R10: rec_owner, UC_ARM_REG_R1: 3}, stop_at=h.native_addrs['emit'])
+        fallback_hits.clear()
+        h.run(h.veneers['pair_fallback'],
+              regs={UC_ARM_REG_R6: 0, UC_ARM_REG_R10: rec_owner, UC_ARM_REG_R5: 3, UC_ARM_REG_R4: rec_table},
+              stop_at=h.STOP)
+        assert fallback_hits == ['normal']
+    # Disabled/invalid G+0xF1 (e.g. 0x20 disabled AF-ON) must NOT arm bypass
+    h.uc.mem_write(0x01A533A4 + 0xF1, b'\x20')
     h.run(h.veneers['pair_mark'], regs={UC_ARM_REG_R4: rec_owner, UC_ARM_REG_R1: 3}, stop_at=h.native_addrs['emit'])
-    # Should take bypass_stop because slot 3 is marked for rec_owner
+    fallback_hits.clear()
     h.run(h.veneers['pair_fallback'],
           regs={UC_ARM_REG_R6: 0, UC_ARM_REG_R10: rec_owner, UC_ARM_REG_R5: 3, UC_ARM_REG_R4: rec_table},
-          stop_at=h.native_addrs['bypass_stop'])
-    # Consume clears slot 3, so next fallback takes normal_stop
-    h.run(h.veneers['pair_stop_bypass'], regs={UC_ARM_REG_R10: rec_owner, UC_ARM_REG_R1: 3}, stop_at=h.native_addrs['emit'])
-    h.run(h.veneers['pair_fallback'],
-          regs={UC_ARM_REG_R6: 0, UC_ARM_REG_R10: rec_owner, UC_ARM_REG_R5: 3, UC_ARM_REG_R4: rec_table},
-          stop_at=h.native_addrs['normal_stop'])
+          stop_at=h.STOP)
+    assert fallback_hits == ['normal']
 
 
 def _setup_vdf_harness(compiled_cp, *, install_stock_continuation=False):

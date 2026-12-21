@@ -6,12 +6,10 @@ linked ELF `.symtab` rather than pinning exact compiler versions or machine-code
 hashes.
 """
 from functools import lru_cache
-import importlib.util
 from pathlib import Path
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 
 from elftools.elf.elffile import ELFFile
@@ -46,22 +44,12 @@ COMMON_CFLAGS = (
 )
 
 
-def _bundled_zig_command():
-    spec = importlib.util.find_spec('ziglang')
-    if spec is None:
-        return None
-    for folder in spec.submodule_search_locations or []:
-        binary = Path(folder) / ('zig.exe' if os.name == 'nt' else 'zig')
-        if binary.is_file():
-            return [str(binary.resolve())]
-    return [sys.executable, '-m', 'ziglang']
-
-
 def find_zig_command(zig=None):
     """Locate a working `zig` command deterministically across CLI, GUI, and packaged app.
 
-    Order: explicit `--zig` / `A7C2_ZIG` override -> bundled `ziglang` (ensures CLI,
-    Finder launch, and frozen `.app` emit identical firmware bytes) -> `PATH` `zig`.
+    Order: explicit `--zig` / `A7C2_ZIG` override -> bundled `ziglang` (via shared
+    `nativebuild.bundled_zig_command`, ensuring CLI, Finder launch, and frozen `.app`
+    emit identical firmware bytes) -> `PATH` `zig`.
     No Zig version string is hardcoded; entry symbols are resolved from ELF `.symtab`.
     """
     explicit = str(zig) if zig else (os.environ.get('A7C2_ZIG') or '')
@@ -70,7 +58,7 @@ def find_zig_command(zig=None):
         if not Path(resolved).is_file():
             raise FileNotFoundError('zig 可执行文件不存在：' + resolved)
         return [resolved]
-    bundled = _bundled_zig_command()
+    bundled = nativebuild.bundled_zig_command()
     if bundled is not None:
         return bundled
     try:

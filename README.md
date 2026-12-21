@@ -25,7 +25,7 @@
 | 维度 | 上游仓库（`QAQLeonard/a7c2-tools`） | 本仓库（`tizee/a7c2-tools`） |
 | --- | --- | --- |
 | **仓库体积与外部资产** | 将 18 张高清对比样张（`133.6 MiB`）、Windows 开源依赖源码包（`37.5 MiB`）与竖屏 `.uxc` 资源（`14.2 MiB`）直接提交在 Git 中，浅克隆约 `188.8 MiB`。 | 将大体积资产、默认六款 `.a7look` 与 ARM64 `dropbear` 移至 Release [`assets-v3.11`](https://github.com/tizee/a7c2-tools/releases/tag/assets-v3.11)（附 `SHA256SUMS.txt`），浅克隆降至约 `3.5 MiB`；新增 `./setup.sh` 自动准备 `.venv`（`uv` + Python 3.11）、链接 macOS 工具链并校验拉取外部资产。 |
-| **预拍摄（Pre-Capture）与 `A7_FIXED` 底座** | `firmwarefeatures.py` 拒绝 `precapture=True`，`A7_FIXED` 仅硬编码服务于自定义外观，无预拍摄实现。 | 抽离共享底座 `src/looks/looktool/fixedarena.py` 统一管理 4 MiB CP 代码/状态与低址跳板；集成基于 [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture) 逆向成果重构的 freestanding C11 预拍摄核心（`src/precapture/`）：开放原厂全部 3 档触发（半按快门／AF-ON／两者均有效）、恢复 500ms 真实档位 + 800ms 上限、无下溢 RAW 池丢帧、64 位带纪元原子 SMP 状态、版本无关 `zig cc`（复用内置 `ziglang`）构建，并与快门声音（构建期强制校验原厂 `0x0049B54E..0x0049B562` 静音守卫）及桌面 GUI 选项完整共存。详见 [预拍摄技术文档](docs/architecture/precapture.md)。 |
+| **预拍摄（Pre-Capture）与 `A7_FIXED` 底座** | `firmwarefeatures.py` 拒绝 `precapture=True`，`A7_FIXED` 仅硬编码服务于自定义外观，无预拍摄实现。 | 抽离共享底座 `src/looks/looktool/fixedarena.py` 统一管理 4 MiB CP 代码/状态与低址跳板；集成基于 [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture) 逆向成果重构的 freestanding C11 预拍摄核心（`src/precapture/`）：支持半按快门（`0x11`）与 AF-ON（`0x21`）触发（未实测的菜单值 `0` / `0x41` 先归一为半按）、恢复 500ms 真实档位 + 800ms 上限、无下溢 RAW 池丢帧、64 位带纪元原子 SMP 状态、版本无关 `zig cc`（复用内置 `ziglang`）构建，并与快门声音（构建期强制校验原厂 `0x0049B54E..0x0049B562` 静音守卫）及桌面 GUI 选项完整共存。详见 [预拍摄技术文档](docs/architecture/precapture.md)。 |
 | **固件构建事务安全** | 在目标输出目录内直接清理旧产物后再开始解码构建，中途失败可能破坏原有产物或同名目录文件。 | 在同文件系统独立暂存目录（`.a7c2-build-*`）构建，待签名与任务记录完成后再原子替换 `BODYDATA.DAT`；失败时完整保留原有文件。 |
 | **首次授信与只读备份** | `refresh_trust_controls()` 在状态缺失/损坏时静默清空（fail-open），界面缺少断电核对按钮，未接入 `backup_current`，`trust_partition.c` 缺少 `_Static_assert` 与无符号回绕保护。 | 抽离纯函数状态机严格 fail-closed，恢复左侧「首次授信」只读断电核对按钮；加固 `trust_partition.c`（`_Static_assert`、防回绕、消除 `-Wsign-conversion` 告警）；「高级设置」接入可选只读项目备份。 |
 | **离线审计与 `uv` 环境** | 仅有 `desktop-requirements.txt`，无 TLA+ 形式化模型与 C Sanitizer 检查。 | 新增 `pyproject.toml` / `uv.lock` 与 `dev/offline_audit/`：C11 ASan/UBSan + `llvm-cov`（`check_native.sh`）、`warpspec`/TLC 检验的 TLA+ 模型（`Recovery.tla`、`TrustWrite.tla`、`Precapture.tla`、`PrecaptureVdf.tla`）与 Unicorn ARMv7-A/AArch64 指令级 ABI 仿真。 |
@@ -51,9 +51,9 @@
 
 刷入包含预拍摄的固件后，相机原生拍摄菜单会直接解锁 Sony 原厂的 **「预拍摄设置」**，无需第三方自绘菜单：
 
-- **预拍摄（开／关）**：开机默认关闭；仅在静态照片模式（连拍驱动）下生效，切换到视频或 S&Q 模式时由 `bridge_exit_still` 自动关闭。
-- **预拍摄记录时间（`5ms` – `1000ms`，20 档）**：恢复原生 `500ms` 档位（默认高能效窗口约 5 帧 @10fps），CP 侧硬钳位上限为 **`800ms`**（菜单选择 `900ms`/`1000ms` 时实际硬件窗口仍限制在 `800ms` 以保护缓冲与热余量）。
-- **触发时机（完整 3 档原厂菜单可选）**：完整保留 Sony 原厂的 **「仅半按快门」**（推荐省电默认）、**「仅 AF-ON 键」**（适配后键对焦习惯；需在机身菜单关闭 `AF w/ Shutter` 以避免半按顺带触发）与 **「两者均有效」** 三个选项，CP 接收器原子配对保护同步覆盖全部三档（`0x11` / `0x21` / `0x41`）。
+- **预拍摄主开关（开／关）**：独立总开关，开机默认关闭，随时可在菜单关闭；仅在静态照片模式（连拍驱动）下生效，切换到视频或 S&Q 模式时由 `bridge_exit_still` 自动关闭。
+- **预拍摄记录时间（`5ms` – `1000ms`，20 档）**：恢复原生 `500ms` 档位（约 5 帧 @10fps），CP 侧硬钳位上限为 **`800ms`**（菜单选择 `900ms`/`1000ms` 时实际硬件窗口仍限制在 `800ms` 以保护缓冲与热余量）。
+- **触发方式（半按快门／AF-ON）**：菜单值 `1`（半按快门，`G+0xF1=0x11`）与菜单值 `2`（AF-ON，`G+0xF1=0x21`）原样透传，不覆写用户选择；由于菜单值 `0`（推断为「两者均有效」，对应 CP 独立多键分支 `0x41`）尚无任何实机验证证据且新机 AP 设置 `0x5CA` 出厂默认值尚未实机确认，目前在 `bridge_shooting` 遇到菜单值 `0` 时先归一为 `1`（半按），待实机单独验证后再决定是否放开。注：触发方式菜单项在机身屏幕上的实际可见性与出厂初始值需在首次实机验收时确认。
 - **RAW 缓冲水位保护**：按压缩／无损／未压缩 RAW 权重监控原生内存池，余量不足时主动淘汰最老缓存帧。
 - **与其他功能完整共存**：
   - 通过共享 `A7_FIXED` 代码/状态槽与低址跳板窗，与 **自定义创意外观（A7Look /2）、FL2／FL3、竖屏显示、自动白平衡优化、电子与机械快门自定义声音** 零字节冲突共存。
@@ -61,11 +61,11 @@
 
 ### 如何构建包含预拍摄的固件
 
-- **桌面 GUI**：启动 `.venv/bin/python desktop.py` → 进入 **「本地修改官方固件」**（或安装向导第 1 步）→ 在「固件功能」中手动勾选 **「加入预拍摄（实验功能：500ms 默认／800ms 上限，支持三档触发）」**（默认未勾选）。
+- **桌面 GUI**：启动 `.venv/bin/python desktop.py` → 进入 **「本地修改官方固件」**（或安装向导第 1 步）→ 在「固件功能」中手动勾选 **「加入预拍摄（实验功能：500ms 默认／800ms 上限，支持半按／AF-ON 触发）」**（默认未勾选）。
 - **命令行 CLI**：在 `dev/firmware/build.py` 中附加 `--precapture`（见下方示例）。
 
 > [!NOTE]
-> **当前验证边界（尚未实机验收）**：本功能已完成宿主机 C11 ASan/UBSan（100% 函数覆盖）、`Precapture.tla` + `PrecaptureVdf.tla` 双引擎（`warpspec` + `TLC`）形式化验证与突变测试、Unicorn ARMv7-A/AArch64 官方 continuation 及双上下文抢占仿真、以及官方 2.01 离线固件构建与 `WBI2 -> WBI3` / `e2fsck` 审计。**但尚未完成实机冷启动与实拍验收**；首次上机建议重点核对：① 冷启动（取电池 ≥ 1 分钟）正常；② 默认 500ms 半按→全按成片与 EXIF 正常；③ 三档触发（半按／AF-ON／两者有效）及交叉松键顺序收尾不误存；④ VDF 门关闭场景不丢帧；⑤ 半按预缓存期静音、全按连拍期电子快门音正常且不卡顿，以及连续半按热表现与切出照片模式自动关闭。技术实现细节见 [预拍摄技术文档](docs/architecture/precapture.md)。
+> **当前验证边界（尚未实机验收）**：本功能已完成宿主机 C11 ASan/UBSan（100% 函数覆盖）、`Precapture.tla` + `PrecaptureVdf.tla` 双引擎（`warpspec` + `TLC`）形式化验证与突变测试、Unicorn ARMv7-A/AArch64 官方 continuation 及双上下文抢占仿真、以及官方 2.01 离线固件构建与 `WBI2 -> WBI3` / `e2fsck` 审计。**但尚未完成实机冷启动与实拍验收**；首次上机建议重点核对：① 冷启动（取电池 ≥ 1 分钟）正常；② 查看相机菜单中触发方式项的可见性与初始值；③ 分别测试半按（`1`）和 AF-ON（`2`）下的取消、全按保存、再次取消及两种松键顺序，并核对 500ms 成片与 EXIF；④ VDF 门关闭场景不丢帧；⑤ 半按预缓存期静音、全按连拍期电子快门音正常且不卡顿，以及连续半按热表现与切出照片模式自动关闭。技术实现细节见 [预拍摄技术文档](docs/architecture/precapture.md)。
 
 ---
 

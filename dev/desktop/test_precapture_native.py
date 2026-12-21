@@ -131,7 +131,10 @@ def test_ap_bridge_500ms_restored_all_three_triggers_and_mode_exit():
         hh.ret()
 
     def on_trig_set(hh):
-        trig_set_calls.append(hh.uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF)
+        new_val = hh.uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF
+        trig_set_calls.append(new_val)
+        trig_val[0] = new_val
+        hh.uc.mem_write(hh.SCRATCH + 0x104, struct.pack('<I', new_val))
         hh.ret()
 
     h.hooks = {
@@ -160,16 +163,30 @@ def test_ap_bridge_500ms_restored_all_three_triggers_and_mode_exit():
     assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 1
     assert len(sent) == 1
 
-    # 3. bridge_shooting preserves all 3 native menu trigger modes without overriding the menu:
-    #    menu 0 = Both (IPC code 1), menu 1 = Half-press (IPC code 2), menu 2 = AF-ON (IPC code 3).
-    for menu_idx, expected_ipc_code in ((0, 1), (1, 2), (2, 3)):
+    # 3. Finding 24: menu 0 (untested 0x41 Both path) normalizes to 1 (half-press, IPC code 2),
+    #    while menu 1 (half-press, IPC code 2) and menu 2 (AF-ON, IPC code 3) pass through untouched.
+    sent.clear()
+    trig_set_calls.clear()
+    trig_val[0] = 0
+    h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', 0))
+    h.uc.mem_write(req_addr, struct.pack('<3I', 85, 0, 0))
+    h.call('bridge_shooting', req_addr, err_addr)
+    assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 0
+    assert trig_set_calls == [1], f'Expected menu 0 -> 1 normalization, got {trig_set_calls}'
+    assert trig_val[0] == 1
+    assert len(sent) == 2
+    assert struct.unpack('<BBHIII', sent[0][1]) == (5, 0, 0x4172, 85, 2, 500)
+    assert struct.unpack('<BBHII', sent[1][1]) == (5, 0, 0x4173, 85, 1)
+
+    for menu_idx, expected_ipc_code in ((1, 2), (2, 3)):
         sent.clear()
+        trig_set_calls.clear()
         trig_val[0] = menu_idx
         h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', menu_idx))
         h.uc.mem_write(req_addr, struct.pack('<3I', 85 + menu_idx, 0, 0))
         h.call('bridge_shooting', req_addr, err_addr)
         assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 0
-        assert trig_set_calls == [], 'bridge_shooting must not overwrite user trigger menu choice'
+        assert trig_set_calls == [], f'menu {menu_idx} must pass through without calling setter'
         assert len(sent) == 2
         assert struct.unpack('<BBHIII', sent[0][1]) == (5, 0, 0x4172, 85 + menu_idx, expected_ipc_code, 500)
         assert struct.unpack('<BBHII', sent[1][1]) == (5, 0, 0x4173, 85 + menu_idx, 1)
@@ -183,24 +200,29 @@ def test_ap_bridge_500ms_restored_all_three_triggers_and_mode_exit():
     assert sent == []
     h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', 1))
 
-    # 4. Non-still mode forces enabled=0 even if flags request enable
+    # 4. Non-still mode forces enabled=0 without touching trigger menu or sending 0x4172
     sent.clear()
+    trig_set_calls.clear()
     mode_val[0] = 3  # Movie mode
     h.uc.mem_write(req_addr, struct.pack('<3I', 89, 0, 0))
     h.call('bridge_shooting', req_addr, err_addr)
     assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 0
-    assert struct.unpack('<BBHII', sent[1][1]) == (5, 0, 0x4173, 89, 0)
+    assert trig_set_calls == []
+    assert len(sent) == 1 and struct.unpack('<BBHII', sent[0][1]) == (5, 0, 0x4173, 89, 0)
 
-    # 5. bridge_exit_still disables precapture and resumes native exit with sp -= 0x850
+    # 5. bridge_exit_still disables precapture cleanly even if 0x5CA holds uninitialized 0xFF
     sent.clear()
+    trig_set_calls.clear()
     mode_val[0] = 2
+    h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', 0xFF))
     obj = h.SCRATCH + 0x300
     h.uc.mem_write(obj + 0x14, struct.pack('<I', 99))
     sp0 = h.STACK + 0x18000
     h.call('bridge_exit_still', obj, 0, stop_at=h.native_addrs['exit_resume'])
     assert h.uc.reg_read(UC_ARM64_REG_SP) == sp0 - 0x850
     assert h.uc.reg_read(UC_ARM64_REG_X0) == obj
-    assert struct.unpack('<BBHII', sent[1][1]) == (5, 0, 0x4173, 99, 0)
+    assert trig_set_calls == []
+    assert len(sent) == 1 and struct.unpack('<BBHII', sent[0][1]) == (5, 0, 0x4173, 99, 0)
 
 
 class CPHarness:

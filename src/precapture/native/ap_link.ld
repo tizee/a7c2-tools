@@ -4,6 +4,7 @@ native_ap_model_lock          = 0x02E06CC0;
 native_ap_model_unlock        = 0x02E068CC;
 native_ap_time_getter         = 0x02867CFC;
 native_ap_trigger_getter      = 0x02867D24;
+native_ap_trigger_menu_setter = 0x02566EB8;
 native_ap_mode_getter         = 0x027677BC;
 native_ap_option_getter       = 0x02767864;
 native_ap_exit_resume         = 0x0338DB7C;

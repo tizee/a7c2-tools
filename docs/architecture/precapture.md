@@ -18,9 +18,9 @@ Sony A7C II（ILCE-7CM2）与官方开放预拍摄的 α9 III / α1 II / α7 V �
 
 | 层次 | 官方 2.01 固件内置能力（SSOT） | 原厂锁定方式 | 本仓库解锁手段 |
 | --- | --- | --- | --- |
-| **AP 菜单与模型（`appFw.so`）** | 原生「预拍摄设置」菜单（开/关、20 档 `5ms–1000ms` 时间表、3 档触发时机：`Both Valid` / `Shutter Half Press` / `AF-ON`） | 3 处可用性门控（`0x01BCFC34` / `6C` / `A4`）与 4 处 `.data` 菜单可见性标志（`0x059D4146`、`0x05A40EF2`、`0x05A40FAA`、`0x05A7895C` 为 `0x00`） | 门控改写为 `mov w20, wzr`、4 处可见性标志改为 `0x01`，直接呈现原厂菜单，不自绘 UI |
-| **AP → CP IPC 入口（`appFw.so`）** | 原生设置同步（`0x4172`）与开关控制（`0x4173`）调用点 | `0x0352D564` / `0x0352D56C` 被替换为 `str wzr, [x1]; ret` 空桩 | 在 `PT_LOAD #0` 尾隙（`0x051A6D00+`）植入 `bridge_setting` / `bridge_shooting`，原样透传时间表与全部 3 档触发索引 |
-| **CP 触发与队列引擎（`cpapp-b.bin`）** | CAPCON（`0x004B51D0..0x004B5340`）已完整实现 `G+0xF1` 启用位 `0x01` 与三档触发位 `0x40`（Both）/ `0x10`（Half-press）/ `0x20`（AF-ON）；`0x00B15D99`（`timeshift_queue`）与 `capture_type == 2` 预缓存管线已存在 | IPC 函数指针表项（`0x010FC670` / `0x010FC684`）未接入，缺少 CAPCON 忙态重试、VDF/prequeue 分流与接收器配对收尾 | 挂载表项与低址跳板到共享 `A7_FIXED` 代码区，补齐 IPC/CAPCON 事务状态机、prequeue 分流与 5 态 VDF 生命周期 |
+| **AP 菜单与模型（`appFw.so`）** | 原生「预拍摄设置」菜单项（主开关开/关、20 档 `5ms–1000ms` 时间表、AP 设置 `0x5CA` 保存的 3 值触发模式 `0/1/2`；触发菜单项可见性与出厂默认值待实机核实） | 3 处可用性门控（`0x01BCFC34` / `6C` / `A4`）与 4 处 `.data` 菜单可见性标志（`0x059D4146`、`0x05A40EF2`、`0x05A40FAA`、`0x05A7895C` 为 `0x00`） | 门控改写为 `mov w20, wzr`、4 处可见性标志改为 `0x01`，直接呈现原厂菜单，不自绘 UI |
+| **AP → CP IPC 入口（`appFw.so`）** | 原生设置同步（`0x4172`）与开关控制（`0x4173`）调用点 | `0x0352D564` / `0x0352D56C` 被替换为 `str wzr, [x1]; ret` 空桩 | 在 `PT_LOAD #0` 尾隙（`0x051A6D00+`）植入 `bridge_setting` / `bridge_shooting`：透传时间表与触发菜单 `1`（半按）/`2`（AF-ON），将未实测的菜单值 `0`（`0x41` 多键分支）归一为 `1` |
+| **CP 触发与队列引擎（`cpapp-b.bin`）** | CAPCON（`0x004B51D0..0x004B5340`）静态反汇编确证 `G+0xF1` 启用位 `0x01` 与三个互斥触发分支 `0x40`（独立多键位集合判断）、`0x10`、`0x20`（注：`0/1/2` 对应 Both / Half-press / AF-ON 的标签由上游 v0.2.0/v0.3.0 与原厂菜单顺序推断）；`0x00B15D99`（`timeshift_queue`）与 `capture_type == 2` 预缓存管线已存在 | IPC 函数指针表项（`0x010FC670` / `0x010FC684`）未接入，缺少 CAPCON 忙态重试、VDF/prequeue 分流与接收器配对收尾 | 挂载表项与低址跳板到共享 `A7_FIXED` 代码区，补齐 IPC/CAPCON 事务状态机、prequeue 分流与 5 态 VDF 生命周期 |
 | **CP 预缓存静音守卫（`cpapp-b.bin`）** | 快门音分发入口 `0x0049B54E..0x0049B562`（20 B）已内置 `[frame+0x66E8]==2 && [frame+0x66EC]==-1 -> beq 0x0049B60E` 跳过发声分支 | 未锁死，但需防第三方补丁误破坏 | `firmwarefeatures.compose()` 构建期强制校验该 20 字节原样保留，允许预拍摄与电子/机械快门声音共存 |
 
 ### 1.2 面向 A7C II 硬件边界的定向适配
@@ -29,9 +29,9 @@ Sony A7C II（ILCE-7CM2）与官方开放预拍摄的 α9 III / α1 II / α7 V �
 
 | A7C II 硬件／系统约束 | 仅解锁原厂开关的风险 | 本仓库适配实现 | 保持原厂语义的边界 |
 | --- | --- | --- | --- |
-| **非堆栈 33MP CMOS，电子连拍上限 10fps**（单帧 `100ms`，对比 α9 III 120fps / α1 II & α7 V 30fps） | 原厂 20 档表源自 α9 III，`<100ms` 档位实际最多回溯 ~1 帧；上游曾把 `0.5s` 档位暗改 `800ms`，增加缓存驻留与持续读出发热 | 恢复 `index 14 = 500ms` 真实默认档位（约 5 帧 @10fps，对齐 Sony 全系 `0.5s` 出厂默认）；完整保留原厂 3 档触发菜单，让用户按拍摄习惯在省电半按与后键 AF-ON 间自主选择 | 不篡改原厂 20 档菜单表对应关系，不强行覆写用户菜单触发选项 |
+| **非堆栈 33MP CMOS，电子连拍上限 10fps**（单帧 `100ms`，对比 α9 III 120fps / α1 II & α7 V 30fps） | 原厂 20 档表源自 α9 III，`<100ms` 档位实际最多回溯 ~1 帧；上游曾把 `0.5s` 档位暗改 `800ms`，增加缓存驻留与持续读出发热；菜单值 `0`（`0x41` 多键分支）尚无实机证据且出厂默认值未确认 | 恢复 `index 14 = 500ms` 真实默认档位（约 5 帧 @10fps，对齐 Sony 全系 `0.5s` 出厂默认）；透传 `1`（半按）与 `2`（AF-ON），仅在菜单值为 `0` 时经 `native_ap_trigger_menu_setter` 归一为 `1`（半按），待 `0x41` 单独实机验证后再放开 | 不篡改原厂 20 档菜单表对应关系；用户选 `1`（半按）或 `2`（AF-ON）时不做覆写 |
 | **单 UHS-II SD 卡槽 + 较小 CP RAW 缓冲池**（无 CFexpress Type A，未压缩 RAW 单帧体积大） | 选 `900ms`/`1000ms` 或长时间半按未压缩 RAW 易耗尽原生 RAW 池 `0x01A3F380`，导致停滚动、丢帧或卡死 | `pc_clamp_window_ms()` 将 CP 硬件窗口硬钳位在 **`800ms`**；`pc_should_discard_raw()` 按压缩/无损/未压缩 RAW 权重（`1/2/4`）预留 `2 × weight` 余量，不足时主动淘汰最老预缓存帧（带无符号防下溢） | 正常缓冲范围内不干预；淘汰时至少保留 1 帧，不破坏全按连拍余量 |
-| **未出厂启用的跨核与生命周期缺口**（四核 Cortex-A9 SMP、模式切换、按键松开交错） | 切出照片模式（视频/S&Q）残留预拍状态引发花屏/死锁；全按后松键顺序不同导致接收器漏停、下一轮误存；半按红灯常亮；阶段 4/6 与句柄重分配跨核竞态 | `bridge_exit_still` 离开照片模式前强制关闭预拍；64 位原子 `pc_pair_*` 同步覆盖 `0x11` / `0x21` / `0x41` 三档触发；`pc_is_precache_frame` 过滤预缓存红灯；带纪元 `EMPTY@epoch` 5 态 VDF 令牌与不可变 `pc_reply_t` 单点释放 | 仅作用于 `capture_type == 2` 预拍帧；普通照片与视频/S&Q 保持原生路径；VDF 门关闭回退保留上游阶段 4+6 原生完成语义 |
+| **未出厂启用的跨核与生命周期缺口**（四核 Cortex-A9 SMP、模式切换、按键松开交错） | 切出照片模式（视频/S&Q）残留预拍状态引发花屏/死锁；全按后松键顺序不同导致接收器漏停、下一轮误存；半按红灯常亮；阶段 4/6 与句柄重分配跨核竞态 | `bridge_exit_still` 离开照片模式前强制关闭预拍；64 位原子 `pc_pair_*` 在离线单测与 Unicorn 中对 `0x11` / `0x21` / `0x41` 均会标记并消费配对状态（实机行为目前仅上游在 `0x11` 与 `0x21` 有过反馈，`0x41` 多键并发尚未实机验证）；`pc_is_precache_frame` 过滤预缓存红灯；带纪元 `EMPTY@epoch` 5 态 VDF 令牌与不可变 `pc_reply_t` 单点释放 | 仅作用于 `capture_type == 2` 预拍帧；普通照片与视频/S&Q 保持原生路径；VDF 门关闭回退保留上游阶段 4+6 原生完成语义 |
 | **CP 静态区与现有自定义外观补丁共享有限空间** | 独立补丁直接占用 `0x01209000+`、扩展 CP `.data` 头或改写 8 处 WBI 字节，会与 `fixedbankcode` / FL2 / FL3 及单字节 WBI 失效规则硬冲突 | 全部代码与状态迁入共享 `A7_FIXED` 底座（`fixedarena.py` 统一分配代码槽、状态槽与低址跳板，启动拷贝桩按槽位地址动态生成）；WBI 统一走 `WBI2 -> WBI3` 单字节失效 | `Composition` 强制全固件单字节零重叠；每处 AP/CP 补丁均带预像校验与可验证 exact inverse |
 
 ---
@@ -87,9 +87,10 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
   │    ── IPC 0x4172 (16B) ──────────────────────▶ cp_setting (table 0x010FC670)
   │                                                  pc_apply_setting: 仅 IDLE 时暂存 staged_*
   ├─ bridge_shooting (0x0352D56C)
-  │    1. 加 model_lock 读当前模式（非照片档强制 want=0）与时间/触发菜单索引（0..2 全部透传）
-  │    2. 发 0x4172 同步参数（Both=0x40 / Half-press=0x10 / AF-ON=0x20）
-  │    3. ── IPC 0x4173 (12B) ───────────────────▶ cp_fastoff (table 0x010FC684)
+  │    1. 若当前触发菜单为 0（未实测 0x41），先归一为 1（半按）；1（半按）与 2（AF-ON）原样保留
+  │    2. 加 model_lock 读当前模式（非照片档强制 want=0）与时间/触发菜单索引（仅允许 1 或 2）
+  │    3. 发 0x4172 同步参数（Half-press=0x10 / AF-ON=0x20）
+  │    4. ── IPC 0x4173 (12B) ───────────────────▶ cp_fastoff (table 0x010FC684)
   │                                                  ├─ 若满足 fastoff 11 项空闲条件 -> 直回 0xF000
   │                                                  └─ 否则 pc_cp_shooting_entry:
   │                                                       IDLE -> QUEUED, 递增 gen
@@ -192,7 +193,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 - **已验证（离线）**：
   - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（31/31）、96.94% 行覆盖（443/457），包含 `PC_PENDING_CLAIMING` 生产者 CAS 互斥、不可变 `pc_reply_t` 单点释放快照与带分配纪元防 ABA 的统一 VDF 所有权核心。
   - `Precapture.tla`（11,273 生成状态、2,940 独立状态、深度 23）与 `PrecaptureVdf.tla`（34,651 生成状态、10,602 独立状态、深度 47，无合成回退守卫，覆盖 `FallbackPreservesStage6`、`Stage6EmptyEntersNative`、`EarlyJobOnlyAtStage6`、`EarlyAtMostOneFinish`、`NoStaleClaim`）在 `warpspec` 与 `TLC` 双引擎下 0 反例通过，并通过阶段 6 跳过空槽、回退写 `CONSUMED`、无纪元空槽 ABA、缺失 owner 守卫、旧 generation 事件及回包串号/重复释放等突变测试。
-  - Unicorn 对实际编译产物、官方 2.01 `0x00B15EA4..0x00B15EB2` 原生 continuation 以及独立双栈双上下文抢占实验实测确认：`time_idx=14 -> 500ms`、三档触发菜单索引 `0/1/2` 原样透传（不覆写用户菜单）、CP 接收器配对全覆盖 `0x11 / 0x21 / 0x41`、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离、正常提前路径 `job@stage=[6]`、门关闭回退保留上游 `finish=2, job=2, job@stage=[4, 6]`、首次读槽后 / `device_state_getter` 前 / `vtbl+0x1C` 后 / `RESERVED` 内抢占均保持 `VDF=1, job=1`、CAS 前实时 `cp_pool_allocate_clear` 重分配零旧槽污染且新帧正常完成、普通非预拍帧保持原生路径，以及补丁内 `frame` 零越界读（`UC_HOOK_MEM_READ` 实测）。
+  - Unicorn 对实际编译产物、官方 2.01 `0x00B15EA4..0x00B15EB2` 原生 continuation 以及独立双栈双上下文抢占实验实测确认：`time_idx=14 -> 500ms`、触发菜单值 `0 -> 1` 归一而 `1/2` 原样透传（零覆写）、CP 接收器配对在离线仿真中覆盖 `0x11 / 0x21 / 0x41` 且拒绝无效态、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离、正常提前路径 `job@stage=[6]`、门关闭回退保留上游 `finish=2, job=2, job@stage=[4, 6]`、首次读槽后 / `device_state_getter` 前 / `vtbl+0x1C` 后 / `RESERVED` 内抢占均保持 `VDF=1, job=1`、CAS 前实时 `cp_pool_allocate_clear` 重分配零旧槽污染且新帧正常完成、普通非预拍帧保持原生路径，以及补丁内 `frame` 零越界读（`UC_HOOK_MEM_READ` 实测）。
   - 完整候选固件构建（`dev/firmware/build.py`，含 `e2fsck`、`WBI2 -> WBI3` 单字节审计与 `0x39354E..0x393562` 守卫校验）：通过独立预拍、预拍+外观+FL23、预拍+外观+FL23+竖屏+白平衡+默认声音（`--sound`）三组全量构建。
   - 生产组合矩阵测试（`firmwarefeatures.compose()`，不含 `e2fsck`）：通过独立预拍、预拍+外观+FL23、以及预拍+外观+FL23+竖屏+白平衡+电子与机械双选自定义声音（`selection='both'`），全部通过 `Composition` 零冲突检查、`fixedbankcode.inspect()`、`0x39354E..0x393562` 守卫校验、Python/C `pc_ctx_init()` 64 字节一致及代码槽 + 状态槽（含 Unicorn 启动桩）全链路重定位校验。
 - **未验证（实机）**：实机冷启动、长时间半按发热/功耗实测、三档触发（尤其 `Both Valid = 0x41` 交叉松键顺序）、门关闭场景成片、RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及预拍摄半按静音 + 全按电子快门自定义声音的实机听感与并发流畅度。

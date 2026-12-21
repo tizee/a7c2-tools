@@ -1,8 +1,9 @@
 /* AP-side C11 bridge for Sony ILCE-7CM2 (fw 2.01) precapture.
  *
  * Linked into appFw.so PT_LOAD #0 RX tail (0x051A6D00..0x051A7718).
- * Preserves all 3 native trigger menu modes (Both / Shutter Half Press / AF-ON),
- * restores native 500ms time_table entry, and disables precapture when leaving still mode.
+ * Passes Half-press (1) and AF-ON (2) trigger menu modes untouched, normalizes
+ * unverified Both (0 / 0x41) to Half-press (1) until physical verification,
+ * restores native 500ms time_table entry, and disables precapture on still exit.
  */
 #include "pc_core.h"
 
@@ -16,6 +17,7 @@ extern void native_ap_model_lock(void *guard_buf);
 extern void native_ap_model_unlock(void *guard_buf);
 extern const uint32_t *native_ap_time_getter(void);
 extern const uint32_t *native_ap_trigger_getter(void);
+extern void native_ap_trigger_menu_setter(uint32_t unused_r0, uint32_t value);
 extern uint32_t native_ap_mode_getter(void);
 extern uint32_t native_ap_option_getter(void);
 
@@ -58,16 +60,33 @@ void bridge_shooting(const uint32_t *req, uint32_t *out_err) {
     uint32_t snap_trig = *native_ap_trigger_getter();
     native_ap_model_unlock(lock_guard);
 
-    if (snap_trig >= PC_TRIGGER_MAX) {
-        *out_err = 1U;
-        return;
-    }
-    uint32_t setting_req[3] = {req[0], time_idx, snap_trig};
-    uint32_t setting_err = 1U;
-    bridge_setting(setting_req, &setting_err);
-    if (setting_err != 0U) {
-        *out_err = 1U;
-        return;
+    /* Disable / mode-exit path must always succeed (never fail or mutate 0x5CA
+     * even if an uninitialized body holds an out-of-range trigger value). */
+    if (want_enabled != 0U) {
+        if (snap_trig >= PC_TRIGGER_MAX) {
+            *out_err = 1U;
+            return;
+        }
+        /* Normalize unverified menu 0 (0x41 multi-key path) to menu 1 (half-press)
+         * outside model_lock (native_ap_trigger_menu_setter owns its own lock). */
+        if (snap_trig == PC_TRIGGER_MENU_BOTH) {
+            native_ap_trigger_menu_setter(snap_trig, PC_TRIGGER_MENU_HALFPRESS);
+            native_ap_model_lock(lock_guard);
+            time_idx = *native_ap_time_getter();
+            snap_trig = *native_ap_trigger_getter();
+            native_ap_model_unlock(lock_guard);
+        }
+        if (snap_trig != PC_TRIGGER_MENU_HALFPRESS && snap_trig != PC_TRIGGER_MENU_AFON) {
+            *out_err = 1U;
+            return;
+        }
+        uint32_t setting_req[3] = {req[0], time_idx, snap_trig};
+        uint32_t setting_err = 1U;
+        bridge_setting(setting_req, &setting_err);
+        if (setting_err != 0U) {
+            *out_err = 1U;
+            return;
+        }
     }
 
     pc_shooting_pkt_t pkt;

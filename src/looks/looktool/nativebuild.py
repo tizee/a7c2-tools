@@ -8,18 +8,23 @@ from .worker import NAMES
 
 ROOT=Path(__file__).resolve().parents[3]
 
+def bundled_zig_command():
+    spec=importlib.util.find_spec('ziglang')
+    if spec is None:return None
+    # Local/portable runtimes may add this package to sys.path only.
+    # Its executable works directly; a fresh `python -m` loses that path.
+    for folder in spec.submodule_search_locations or []:
+        binary=Path(folder)/('zig.exe' if os.name=='nt' else 'zig')
+        if binary.is_file():return [str(binary.resolve())]
+    return [sys.executable,'-m','ziglang']
+
+
 def zig_command(explicit=None):
     if explicit:return [str(Path(explicit).resolve())]
     found=shutil.which('zig')
     if found:return [found]
-    spec=importlib.util.find_spec('ziglang')
-    if spec is not None:
-        # Local/portable runtimes may add this package to sys.path only.
-        # Its executable works directly; a fresh `python -m` loses that path.
-        for folder in spec.submodule_search_locations or []:
-            binary=Path(folder)/('zig.exe' if os.name=='nt' else 'zig')
-            if binary.is_file():return [str(binary.resolve())]
-        return [sys.executable,'-m','ziglang']
+    bundled=bundled_zig_command()
+    if bundled is not None:return bundled
     raise ValueError('Device preparation needs Zig: install requirements-device.txt or supply --zig')
 
 def zig_environment():

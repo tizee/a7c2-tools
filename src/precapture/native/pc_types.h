@@ -42,16 +42,21 @@
 #define PC_IPC_MAX_WINDOW_MS    1000U
 #define PC_TIME_TABLE_LEN       20U
 
-/* Trigger domains (verified in official 2.01 cpapp-b.bin 0x004B51D0..0x004B5340):
- * - AP menu index (0..2): 0 = Both Valid, 1 = Shutter Half Press, 2 = AF-ON.
+/* Trigger domains (CP 0x004B51D0..0x004B5340 verified to dispatch 0x40, 0x10, 0x20;
+ * menu index semantic labels inferred from upstream v0.2.0/v0.3.0 & Sony menu order):
+ * - AP menu index (0..2): 0 = Both Valid (inferred, gated to 1 until 0x41 physical test),
+ *                         1 = Shutter Half Press, 2 = AF-ON.
  * - IPC wire trigger_code (1..3): menu_index + 1.
  * - CP hardware mask (G+0xF1 bits 4..6) OR enabled bit (0x01):
- *     menu 0 -> IPC code 1 -> mask 0x40 (Both Valid)       -> active G+0xF1 = 0x41
- *     menu 1 -> IPC code 2 -> mask 0x10 (Shutter HalfPress) -> active G+0xF1 = 0x11
- *     menu 2 -> IPC code 3 -> mask 0x20 (AF-ON)            -> active G+0xF1 = 0x21
+ *     menu 0 -> IPC code 1 -> mask 0x40 -> active G+0xF1 = 0x41
+ *     menu 1 -> IPC code 2 -> mask 0x10 -> active G+0xF1 = 0x11
+ *     menu 2 -> IPC code 3 -> mask 0x20 -> active G+0xF1 = 0x21
  */
 #define PC_TRIGGER_MIN              1U
 #define PC_TRIGGER_MAX              3U
+#define PC_TRIGGER_MENU_BOTH        0U
+#define PC_TRIGGER_MENU_HALFPRESS   1U
+#define PC_TRIGGER_MENU_AFON        2U
 #define PC_TRIGGER_MASK_BOTH        0x40U
 #define PC_TRIGGER_MASK_HALFPRESS   0x10U
 #define PC_TRIGGER_MASK_AFON        0x20U

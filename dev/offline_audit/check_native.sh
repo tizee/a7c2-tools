@@ -83,3 +83,12 @@ clang --target=aarch64-linux-gnu -fsyntax-only -std=c11 -Wall -Wextra -Werror \
   src/camera_api/trust_partition.c
 puts_ok="PASS: trust_partition.c strict aarch64-linux-gnu syntax and ABI assertions clean"
 printf '%s\n' "$puts_ok"
+
+clang -std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -Wformat=2 -Wstrict-prototypes -O0 -g \
+  -DPC_HOST_ASSERT -Isrc/precapture/native \
+  -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+  -fprofile-instr-generate -fcoverage-mapping \
+  src/precapture/native/pc_core.c dev/offline_audit/test_precapture_core.c -o "$work/test_pc"
+LLVM_PROFILE_FILE="$work/pc.profraw" "$work/test_pc"
+llvm-profdata merge -sparse "$work/pc.profraw" -o "$work/pc.profdata"
+llvm-cov report "$work/test_pc" -instr-profile="$work/pc.profdata" src/precapture/native/pc_core.c

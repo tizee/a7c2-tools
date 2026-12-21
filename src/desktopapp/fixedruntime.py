@@ -3,13 +3,13 @@ from pathlib import Path
 import json,struct
 
 
-def prepare_source(current,out,records,selected):
+def prepare_source(current,out,records,selected,*,extra_code=None,state_init=b''):
     """Migrate compiled records and preserve an exact inverse of CP edits.
 
     It retains the static API's restart workflow. Live reload is outside this
     address migration; there is no App adapter or runtime code upload.
     """
-    from looktool import fixedbank,fixedbankcode,fixedregion,device_layout,photofull,photoformat
+    from looktool import fixedarena,fixedbank,fixedbankcode,fixedregion,device_layout,photofull,photoformat
     out=Path(out);out.mkdir(parents=True,exist_ok=False)
     source=current['cpapp-b.bin'];mask=device_layout.structural_ap(current['appFw.so'])['mask']
     prefix=source[0xa000:0x20000]
@@ -23,10 +23,13 @@ def prepare_source(current,out,records,selected):
             gamma_table_va=0x1209480,regular_row=0,still_row=10,color_parameter=0)[0]
         image=fixedbank.from_documents(source,basis,{r['slot']:r['document']for r in selected},mask=mask)
     staged,code,consumers=fixedbankcode.prepare(source)
+    arena_meta=None
+    if extra_code:
+        code,arena_meta=fixedarena.compose_code({'fixed_looks':code,**extra_code})
     # Source ownership comes from the known predecessor, never from an arbitrary
     # search for unused bytes. Keep the old image solely as local inverse proof.
     retired=bytearray(staged);retired[0xa000:0x20000]=bytes(0x16000)
-    target,layout=fixedregion.prepare(bytes(retired),code,image)
+    target,layout=fixedregion.prepare(bytes(retired),code,image,state_init=state_init)
     restored=bytearray(target)
     for edit in reversed(layout['windows']):
         raw=bytes.fromhex(edit['before_hex']);restored[edit['offset']:edit['offset']+len(raw)]=raw
@@ -41,6 +44,8 @@ def prepare_source(current,out,records,selected):
                   fixed_CP=layout,consumers=consumers,exact_inverse=True,
                   activation_policy='battery removal after completed writes',live_reload_added=False,
                   ordinary_generator_default_changed=True,camera_io=False)
+    if arena_meta is not None:
+        metadata['arena']=arena_meta
     (out/'cpapp-b.fixed.bin').write_bytes(target);(out/'fixed-data.bin').write_bytes(image)
     (out/'fixed-look.code.bin').write_bytes(code);(out/'retired-prefix.bin').write_bytes(prefix)
     layout.update(feature_consumers_connected=True,inputs=dict(code=str(out/'fixed-look.code.bin'),data=str(out/'fixed-data.bin')))
@@ -49,3 +54,26 @@ def prepare_source(current,out,records,selected):
     (out/'source.private.json').write_text(json.dumps(metadata,indent=2)+'\n',encoding='utf-8')
     fixedbankcode.inspect(target)
     return target,image,metadata
+
+
+def prepare_standalone_fixed(cp,out,code_blobs,*,state_init=b''):
+    """Map A7_FIXED for non-look CP features (e.g. precapture) without custom_looks."""
+    from looktool import fixedarena,fixedregion
+    out=Path(out);out.mkdir(parents=True,exist_ok=False)
+    source=bytes(cp)
+    staged,text_windows=fixedarena.ensure_retained_text(source)
+    code,arena_meta=fixedarena.compose_code(code_blobs)
+    target,layout=fixedregion.prepare(staged,code,b'',state_init=state_init)
+    restored=bytearray(target)
+    for edit in reversed(layout['windows']):
+        raw=bytes.fromhex(edit['before_hex']);restored[edit['offset']:edit['offset']+len(raw)]=raw
+    for edit in reversed(text_windows):
+        raw=bytes.fromhex(edit['before_hex']);restored[edit['offset']:edit['offset']+len(raw)]=raw
+    if bytes(restored)!=source:raise ValueError('Standalone A7_FIXED inverse differs')
+    metadata=dict(schema='a7c2-fixed-arena-source/1',code_bytes=len(code),state_init_bytes=len(state_init),
+                  arena=arena_meta,fixed_CP=layout,exact_inverse=True,camera_io=False)
+    (out/'cpapp-b.fixed.bin').write_bytes(target)
+    (out/'fixed-arena.code.bin').write_bytes(code)
+    (out/'layout.json').write_text(json.dumps(layout,indent=2)+'\n',encoding='utf-8')
+    (out/'source.private.json').write_text(json.dumps(metadata,indent=2)+'\n',encoding='utf-8')
+    return target,metadata

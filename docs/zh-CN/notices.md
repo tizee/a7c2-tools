@@ -30,6 +30,7 @@
 - [A7CR FL2／FL3 研究](https://github.com/lzh2016zzz/a7cr-fl23-research/tree/43ba74441c8f10459ade41e84a379ad8005e6ef4)：参考了参数、标签和 WBI 方法。A7C II 的偏移是另行定位的，没有直接刷入 A7CR 偏移。
 - [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware)：A7R V 的 FL2／FL3 固件适配与 RAW 色彩研究，是移植 FL2／FL3 色彩数据的参考。
 - [A7C II 服务模式研究](https://github.com/YuuLuo/a7c2-service-preload/tree/1619f938663a36d41e72302a8cfee89a0f6acd1a)，文档为 CC BY-SA 4.0。本工具使用原生 `libJit.so` 加载入口，不使用预载配置或会改时钟的 DEBUG 命令。
+- [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture)（作者 **cjryrx**，非商业研究）：Sony ILCE-7CM2 2.01 原生预拍摄引擎激活、半按快门触发与生命周期修复的逆向来源。本仓库在此基础上将 CP 代码与状态重定位至 `A7_FIXED` 共享保留区、以 C11 freestanding 核心重构状态机并加强 SMP 原子序、恢复 500ms 菜单档位并保持 800ms 安全上限；修改版不代表原作者认可，仍仅限非商业研究学习，且尚未完成实机稳定性验收。
 - Adobe DNG 规范／SDK 提供了 DCP 格式说明。本工具只实现了有限的 look／tone 阶段，不是完整的 Adobe 显影器。
 
 ## 安装包中的第三方组件

@@ -5,12 +5,27 @@ from desktopapp import firmwarefeatures,firmwarelocal
 
 @pytest.mark.parametrize('args',[
     dict(voice_cleanup=False),dict(ssh=True,custom_looks=False),
-    dict(preset_pack='pack',custom_looks=False),dict(looks=[{}],custom_looks=False),dict(precapture=True),
-    dict(precapture=True,vertical=True,ssh=True,custom_looks=True)])
+    dict(preset_pack='pack',custom_looks=False),dict(looks=[{}],custom_looks=False),
+    dict(precapture=True,sound=True),
+    dict(precapture=True,sound=True,custom_looks=True)])
 def test_unsupported_dependency_never_creates_a_candidate(tmp_path,args):
     out=tmp_path/'build'
     with pytest.raises(ValueError):firmwarelocal.build(dict(sony_firmware='unused',workspace=str(out),**args),tmp_path)
     assert not out.exists()
+
+
+def test_precapture_options_and_sound_mutex(tmp_path):
+    dummy = tmp_path / 'clip.wav'
+    dummy.write_bytes(b'RIFF')
+    # Standalone precapture (no custom_looks) and looks+precapture are both allowed.
+    assert firmwarefeatures.options(dict(precapture=True, custom_looks=False))['precapture'] is True
+    assert firmwarefeatures.options(dict(precapture=True, custom_looks=True, vertical=True, ssh=True))['precapture'] is True
+    # Mechanical-only custom sound is permitted with precapture; electronic/both are rejected.
+    mech = firmwarefeatures.options(dict(precapture=True, sound=True, custom_sound=dict(source=str(dummy), selection='mechanical')))
+    assert mech['precapture'] is True and mech['sound'] is True
+    for bad_sel in ('electronic', 'both'):
+        with pytest.raises(ValueError, match='预拍摄'):
+            firmwarefeatures.options(dict(precapture=True, sound=True, custom_sound=dict(source=str(dummy), selection=bad_sel)))
 
 
 @pytest.mark.parametrize('vertical',[False,True])

@@ -1,0 +1,136 @@
+"""Version-agnostic Zig C11/ASM compiler for AP and CP precapture payloads.
+
+Uses whatever `zig` binary is available (0.14+, 0.17.x, etc.) purely as a
+freestanding cross-compiler/linker; resolves entry symbols dynamically from the
+linked ELF `.symtab` rather than pinning exact compiler versions or machine-code
+hashes.
+"""
+from functools import lru_cache
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+
+from elftools.elf.elffile import ELFFile
+
+NATIVE_DIR = Path(__file__).resolve().parent / 'native'
+
+CP_CODE_BASE_VA = 0x02701000
+CP_CODE_MAX_BYTES = 0x4000  # Matches fixedarena.CODE_SLOTS['precapture']
+
+AP_CODE_BASE_VA = 0x051A6D00
+AP_CODE_MAX_BYTES = 0x051A7718 - AP_CODE_BASE_VA  # 2584 B inside appFw.so PT_LOAD #0 tail
+
+CP_REQUIRED_SYMBOLS = (
+    'cp_setting', 'cp_fastoff', 'cp_busy_reject', 'cp_event_entry', 'cp_event_done',
+    'cp_stop_f1', 'cp_worker_done', 'cp_release_clear', 'cp_frame_epoch', 'cp_time_config',
+    'cp_prequeue_prepare', 'cp_prequeue_no_alias', 'cp_prequeue_finish',
+    'cp_capture_done_token', 'cp_pool_allocate_clear', 'raw_pressure_owner',
+    'precache_exposure_filter', 'pair_mark', 'pair_stop_bypass', 'pair_stop_normal',
+    'pair_fallback',
+)
+
+AP_REQUIRED_SYMBOLS = ('bridge_setting', 'bridge_shooting', 'bridge_exit_still')
+
+COMMON_CFLAGS = (
+    '-Os', '-g', '-std=c11',
+    '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
+    '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+    '-ffunction-sections', '-fdata-sections',
+    '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow', '-Wstrict-prototypes',
+)
+
+
+def find_zig(zig=None):
+    """Locate a working `zig` executable without pinning a specific version."""
+    candidate = str(zig) if zig else (os.environ.get('A7C2_ZIG') or shutil.which('zig') or '')
+    if not candidate:
+        raise FileNotFoundError('未找到 zig 编译器；请安装 zig（如 brew install zig）或设置 A7C2_ZIG')
+    resolved = shutil.which(candidate) or str(Path(candidate).expanduser().resolve())
+    if not Path(resolved).is_file():
+        raise FileNotFoundError('zig 可执行文件不存在：' + resolved)
+    return resolved
+
+
+def _extract_elf(elf_path, expected_va, max_bytes, required_symbols, *, thumb=False):
+    with Path(elf_path).open('rb') as stream:
+        elf = ELFFile(stream)
+        for sec in elf.iter_sections():
+            if sec['sh_type'] in ('SHT_REL', 'SHT_RELA') and sec['sh_size'] > 0:
+                raise ValueError(f'Unresolved relocations in {elf_path.name}: {sec.name}')
+            if sec.name in ('.data', '.bss') and sec['sh_size'] > 0:
+                raise ValueError(f'Unexpected writable section {sec.name} in freestanding payload {elf_path.name}')
+        text = elf.get_section_by_name('.text')
+        if text is None:
+            raise ValueError(f'Missing .text section in {elf_path.name}')
+        addr = text['sh_addr']
+        raw = text.data()
+        if addr != expected_va:
+            raise ValueError(f'Payload {elf_path.name} linked at {hex(addr)}, expected {hex(expected_va)}')
+        if not raw or len(raw) > max_bytes:
+            raise ValueError(f'Payload {elf_path.name} size {len(raw)} exceeds limit {max_bytes}')
+        symtab = elf.get_section_by_name('.symtab')
+        if symtab is None:
+            raise ValueError(f'Missing .symtab in {elf_path.name}; cannot resolve entry points')
+        undef = [s.name for s in symtab.iter_symbols() if s['st_shndx'] == 'SHN_UNDEF' and s.name]
+        if undef:
+            raise ValueError(f'Undefined symbols in {elf_path.name}: {undef}')
+        symbols = {}
+        for sym in symtab.iter_symbols():
+            if sym.name in required_symbols:
+                val = sym['st_value']
+                va = (val & ~1) if thumb else val
+                if thumb and not (val & 1):
+                    raise ValueError(f'Expected Thumb STT_FUNC bit on {sym.name}: {hex(val)}')
+                if not (expected_va <= va < expected_va + len(raw)):
+                    raise ValueError(f'Symbol {sym.name} ({hex(va)}) outside .text range')
+                symbols[sym.name] = va
+        missing = [name for name in required_symbols if name not in symbols]
+        if missing:
+            raise ValueError(f'Missing required entry symbols in {elf_path.name}: {missing}')
+        return dict(va=addr, bytes=raw, symbols=symbols)
+
+
+@lru_cache(maxsize=4)
+def compile_precapture(zig=None):
+    """Compile CP (ARMv7-A Thumb-2) and AP (AArch64) precapture payloads via zig cc."""
+    zig_bin = find_zig(zig)
+    version = subprocess.check_output([zig_bin, 'version'], text=True).strip()
+    with tempfile.TemporaryDirectory(prefix='a7c2-precapture-cc-') as td:
+        work = Path(td)
+        env = os.environ.copy()
+        env['ZIG_GLOBAL_CACHE_DIR'] = str(work / 'zig-global')
+        env['ZIG_LOCAL_CACHE_DIR'] = str(work / 'zig-local')
+
+        cp_elf = work / 'cp_precapture.elf'
+        cp_cmd = [
+            zig_bin, 'cc', '-target', 'arm-freestanding-eabi', '-mcpu=cortex_a9', '-mthumb',
+            *COMMON_CFLAGS,
+            '-I', str(NATIVE_DIR),
+            str(NATIVE_DIR / 'pc_core.c'),
+            str(NATIVE_DIR / 'cp_hooks.c'),
+            str(NATIVE_DIR / 'cp_stubs.S'),
+            '-nostdlib', '-Wl,--gc-sections', '-Wl,--build-id=none',
+            '-Wl,-e,cp_setting', '-Wl,-T,' + str(NATIVE_DIR / 'cp_link.ld'),
+            '-o', str(cp_elf),
+        ]
+        subprocess.run(cp_cmd, check=True, env=env, capture_output=True, text=True)
+
+        ap_elf = work / 'ap_precapture.elf'
+        ap_cmd = [
+            zig_bin, 'cc', '-target', 'aarch64-freestanding-none',
+            *COMMON_CFLAGS,
+            '-I', str(NATIVE_DIR),
+            str(NATIVE_DIR / 'pc_core.c'),
+            str(NATIVE_DIR / 'ap_bridge.c'),
+            str(NATIVE_DIR / 'ap_stubs.S'),
+            '-nostdlib', '-Wl,--gc-sections', '-Wl,--build-id=none',
+            '-Wl,-e,bridge_setting', '-Wl,-T,' + str(NATIVE_DIR / 'ap_link.ld'),
+            '-o', str(ap_elf),
+        ]
+        subprocess.run(ap_cmd, check=True, env=env, capture_output=True, text=True)
+
+        cp = _extract_elf(cp_elf, CP_CODE_BASE_VA, CP_CODE_MAX_BYTES, CP_REQUIRED_SYMBOLS, thumb=True)
+        ap = _extract_elf(ap_elf, AP_CODE_BASE_VA, AP_CODE_MAX_BYTES, AP_REQUIRED_SYMBOLS, thumb=False)
+        return dict(zig_version=version, cp=cp, ap=ap)

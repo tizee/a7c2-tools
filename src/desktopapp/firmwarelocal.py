@@ -22,7 +22,7 @@ from . import VERSION
 MODEL = 0x20030014
 BUILD_OUTPUTS = (
     'build.private.json','original.FDAT.private.bin','original-images','overlays',
-    'default-menu-icons','composition.private.json','baseline','fixed-look-source','custom-sound',
+    'default-menu-icons','composition.private.json','baseline','fixed-look-source','fixed-arena-source','custom-sound',
     'ssh','api','startup','edited-images','capacity.private.json','candidate-firmware.private.tar',
     'candidate.FDAT.UNSIGNED.bin','candidate.RESEARCH.DAT','BODYDATA.DAT','firmware-public.pem','signature.private.json',
 )

@@ -1,0 +1,213 @@
+/* Host ASan+UBSan unit and boundary tests for src/precapture/native/pc_core.c. */
+#include <assert.h>
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "pc_core.h"
+
+static void test_time_and_clamping(void) {
+    uint32_t ms = 0U;
+    assert(pc_time_ms_for_index(0U, NULL) == PC_STATUS_ERR_ARG);
+    assert(pc_time_ms_for_index(PC_TIME_TABLE_LEN, &ms) == PC_STATUS_ERR_ARG);
+    assert(pc_time_ms_for_index(UINT32_MAX, &ms) == PC_STATUS_ERR_ARG);
+
+    assert(pc_time_ms_for_index(0U, &ms) == PC_STATUS_OK && ms == 5U);
+    assert(pc_time_ms_for_index(13U, &ms) == PC_STATUS_OK && ms == 400U);
+    /* Index 14 must be real 500ms (restored from upstream 800ms override). */
+    assert(pc_time_ms_for_index(14U, &ms) == PC_STATUS_OK && ms == 500U);
+    assert(pc_time_ms_for_index(17U, &ms) == PC_STATUS_OK && ms == 800U);
+    assert(pc_time_ms_for_index(19U, &ms) == PC_STATUS_OK && ms == 1000U);
+
+    assert(pc_clamp_window_ms(0U) == 0U);
+    assert(pc_clamp_window_ms(5U) == 5U);
+    assert(pc_clamp_window_ms(500U) == 500U);
+    assert(pc_clamp_window_ms(800U) == 800U);
+    assert(pc_clamp_window_ms(801U) == 800U);
+    assert(pc_clamp_window_ms(1000U) == 800U);
+    assert(pc_clamp_window_ms(UINT32_MAX) == 800U);
+}
+
+static void test_setting_and_shooting_state_machine(void) {
+    pc_ctx_t ctx;
+    memset(&ctx, 0, sizeof ctx);
+    assert(pc_ctx_init(NULL) == PC_STATUS_ERR_ARG);
+    assert(pc_ctx_init(&ctx) == PC_STATUS_OK);
+    assert(ctx.magic == PC_CTX_MAGIC && ctx.ready == 1U);
+    assert(ctx.staged_ms == PC_DEFAULT_WINDOW_MS);
+    assert(ctx.active_ms == PC_DEFAULT_WINDOW_MS);
+    assert(pc_effective_window_ms(&ctx) == PC_DEFAULT_WINDOW_MS);
+
+    /* Setting validation boundaries. */
+    uint32_t mask = 0U;
+    assert(pc_trigger_mask_from_code(0U, &mask) == PC_STATUS_ERR_ARG);
+    assert(pc_trigger_mask_from_code(4U, &mask) == PC_STATUS_ERR_ARG);
+    assert(pc_trigger_mask_from_code(1U, NULL) == PC_STATUS_ERR_ARG);
+    assert(pc_trigger_mask_from_code(1U, &mask) == PC_STATUS_OK && mask == 0x40U);
+    assert(pc_trigger_mask_from_code(2U, &mask) == PC_STATUS_OK && mask == 0x10U);
+    assert(pc_trigger_mask_from_code(3U, &mask) == PC_STATUS_OK && mask == 0x20U);
+
+    pc_setting_pkt_t set_pkt = {PC_IPC_KIND_CMD, 0U, PC_IPC_CMD_SETTING, 10U, 1U, 300U};
+    assert(pc_apply_setting(NULL, &set_pkt) == PC_STATUS_ERR_ARG);
+    assert(pc_apply_setting(&ctx, NULL) == PC_STATUS_ERR_ARG);
+    assert(pc_apply_setting(&ctx, &set_pkt) == PC_STATUS_OK);
+    assert(ctx.staged_trigger == 0x40U && ctx.staged_ms == 300U && ctx.error == PC_ERR_NONE);
+
+    pc_setting_pkt_t bad_set = set_pkt;
+    bad_set.window_ms = 4U;
+    assert(pc_apply_setting(&ctx, &bad_set) == PC_STATUS_ERR_ARG && ctx.error == PC_ERR_BAD_SETTING);
+    bad_set.window_ms = 1001U;
+    assert(pc_apply_setting(&ctx, &bad_set) == PC_STATUS_ERR_ARG);
+    bad_set.window_ms = 500U;
+    bad_set.trigger_code = 0U;
+    assert(pc_apply_setting(&ctx, &bad_set) == PC_STATUS_ERR_ARG);
+
+    /* Shooting IDLE -> QUEUED -> APPLIED -> IDLE. */
+    pc_shooting_pkt_t sht_pkt = {PC_IPC_KIND_CMD, 0U, PC_IPC_CMD_SHOOTING, 42U, 1U};
+    uint32_t gen = 0U;
+    assert(pc_begin_shooting(NULL, &sht_pkt, 7U, &gen) == PC_STATUS_ERR_ARG);
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK && gen == 1U);
+    assert(ctx.pending == PC_PENDING_QUEUED);
+    /* Busy while queued. */
+    assert(pc_apply_setting(&ctx, &set_pkt) == PC_STATUS_ERR_BUSY);
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_ERR_BUSY);
+    assert(pc_event_matches(&ctx, 42U, PC_EVENT_TAG, 1U) == 1U);
+    assert(pc_event_matches(&ctx, 41U, PC_EVENT_TAG, 1U) == 0U);
+    assert(pc_event_matches(&ctx, 42U, 0U, 1U) == 0U);
+    assert(pc_event_matches(NULL, 42U, PC_EVENT_TAG, 1U) == 0U);
+
+    assert(pc_event_step(&ctx, 0U, 0U) == PC_EV_ACTION_APPLY);
+    assert(ctx.pending == PC_PENDING_APPLIED && ctx.active_enabled == 1U && ctx.active_ms == 300U);
+    assert(pc_complete_applied(&ctx, 99U, PC_EVENT_TAG, 1U) == PC_STATUS_ERR_STATE);
+    assert(pc_complete_applied(&ctx, 42U, PC_EVENT_TAG, 1U) == PC_STATUS_OK);
+    assert(ctx.pending == PC_PENDING_IDLE);
+
+    /* Generation wrap UINT32_MAX -> 1, plus abort path. */
+    ctx.generation = UINT32_MAX;
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK && gen == 1U);
+    pc_abort_queued(&ctx);
+    assert(ctx.pending == PC_PENDING_IDLE);
+    pc_abort_queued(NULL);
+
+    /* Deferred busy path + duplicate WAKE drop + ring failure cleanup. */
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK && gen == 2U);
+    assert(pc_event_step(&ctx, 1U, 0U) == PC_EV_ACTION_RESERVE);
+    assert(pc_mark_deferred(&ctx) == 1U && ctx.pending == PC_PENDING_DEFERRED);
+    assert(pc_mark_deferred(&ctx) == 0U);
+    assert(pc_event_step(&ctx, 1U, PC_WAKE_MAGIC) == PC_EV_ACTION_DROP);
+    assert(pc_event_step(&ctx, 1U, 0U) == PC_EV_ACTION_RESERVE);
+    assert(pc_fail_reserve(&ctx) == PC_IPC_STATUS_ERR);
+    assert(ctx.pending == PC_PENDING_IDLE && ctx.active_enabled == 0U &&
+           ctx.error == PC_ERR_DEFER_RING_FAIL);
+
+    /* Ring fail directly from QUEUED. */
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK);
+    assert(pc_fail_reserve(&ctx) == PC_IPC_STATUS_ERR);
+    assert(ctx.pending == PC_PENDING_IDLE && ctx.error == PC_ERR_RING_BUSY);
+
+    /* Unready / bad magic guards. */
+    ctx.ready = 0U;
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_ERR_STATE);
+    assert(pc_effective_window_ms(&ctx) == 0U);
+    assert(pc_effective_window_ms(NULL) == 0U);
+    assert(pc_event_step(NULL, 0U, 0U) == PC_EV_ACTION_DROP);
+    assert(pc_mark_deferred(NULL) == 0U);
+    assert(pc_fail_reserve(NULL) == PC_IPC_STATUS_ERR);
+    assert(pc_complete_applied(NULL, 0U, 0U, 0U) == PC_STATUS_ERR_ARG);
+    assert(pc_complete_applied(&ctx, 0U, 0U, 0U) == PC_STATUS_ERR_STATE);
+}
+
+static void test_raw_pressure_and_frame_meta(void) {
+    /* Underflow guard: pool_alloc < pool_free must not wrap to UINT32_MAX. */
+    assert(pc_should_discard_raw(3U, PC_RAW_FMT_UNCOMP, 5U, 10U, 20U) == 0U);
+    assert(pc_should_discard_raw(1U, PC_RAW_FMT_UNCOMP, 19U, 0U, 20U) == 0U);
+    assert(pc_should_discard_raw(3U, PC_RAW_FMT_UNCOMP, 19U, 0U, 0U) == 0U);
+    assert(pc_should_discard_raw(3U, 0x123456U, 19U, 0U, 20U) == 0U);
+    /* Compressed RAW: weight 1 -> threshold 2. */
+    assert(pc_should_discard_raw(2U, PC_RAW_FMT_COMP, 18U, 0U, 20U) == 0U);
+    assert(pc_should_discard_raw(2U, PC_RAW_FMT_COMP, 19U, 0U, 20U) == 1U);
+    /* Lossless RAW: weight 2 -> threshold 4. */
+    assert(pc_should_discard_raw(2U, PC_RAW_FMT_LOSSLESS, 16U, 0U, 20U) == 0U);
+    assert(pc_should_discard_raw(2U, PC_RAW_FMT_LOSSLESS, 17U, 0U, 20U) == 1U);
+    /* Uncompressed RAW: weight 4 -> threshold 8, plus used > limit. */
+    assert(pc_should_discard_raw(2U, PC_RAW_FMT_UNCOMP, 12U, 0U, 20U) == 0U);
+    assert(pc_should_discard_raw(2U, PC_RAW_FMT_UNCOMP, 13U, 0U, 20U) == 1U);
+    assert(pc_should_discard_raw(2U, PC_RAW_FMT_UNCOMP, 25U, 0U, 20U) == 1U);
+
+    pc_frame_meta_t m = {4U, 2U, 1U, 0U, 0U, 0U, 1U, 0x40U};
+    assert(pc_is_precache_frame(&m) == 1U);
+    assert(pc_is_precache_frame(NULL) == 0U);
+    m.field_617c = 0x01U;
+    assert(pc_is_precache_frame(&m) == 0U);
+    m.field_617c = 0U;
+    m.capture_type = 1U;
+    assert(pc_is_precache_frame(&m) == 0U);
+}
+
+static void test_tokens_pairs_and_fastoff(void) {
+    uint32_t idx = 999U;
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA - 68U, &idx) == PC_STATUS_ERR_ARG);
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA + 1U, &idx) == PC_STATUS_ERR_ARG);
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA + 4U, &idx) == PC_STATUS_ERR_ARG);
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA, &idx) == PC_STATUS_OK && idx == 0U);
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA + 68U, &idx) == PC_STATUS_OK && idx == 1U);
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA + 499U * 68U, &idx) == PC_STATUS_OK && idx == 499U);
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA + 500U * 68U, &idx) == PC_STATUS_ERR_ARG);
+    assert(pc_token_slot_index(PC_HANDLE_BASE_VA, NULL) == PC_STATUS_ERR_ARG);
+
+    pc_token_slot_t tok = {0U};
+    pc_token_publish(NULL, 1U, 2U);
+    pc_token_publish(&tok, 0x1000U, 0x55U);
+    /* Second owner must not overwrite existing token. */
+    pc_token_publish(&tok, 0x2000U, 0x66U);
+    assert(pc_token_claim(&tok, 0x2000U, 0x66U) == 0U);
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U) == 1U);
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U) == 0U);
+    pc_token_publish(&tok, 0x3000U, 0x77U);
+    pc_token_clear(&tok);
+    pc_token_clear(NULL);
+    assert(pc_token_claim(&tok, 0x3000U, 0x77U) == 0U);
+    assert(pc_token_claim(NULL, 0U, 0U) == 0U);
+
+    pc_pair_state_t pair;
+    memset(&pair, 0, sizeof pair);
+    pc_pair_mark(NULL, 0xAAA0U, 0U, 0x11U);
+    pc_pair_mark(&pair, 0xAAA0U, 13U, 0x11U); /* out of bounds */
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x01U);  /* wrong g_f1 gate */
+    assert(pair.packed == 0U);
+    pc_pair_mark(&pair, 0xAAA0U, 2U, 0x11U);
+    pc_pair_mark(&pair, 0xBBB0U, 3U, 0x11U);  /* different owner ignored while active */
+    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 1U);
+    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 1U, 0U) == 0U);
+    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 1U) == 0U);
+    assert(pc_pair_should_bypass(&pair, 0xBBB0U, 3U, 0U, 0U) == 0U);
+    pc_pair_consume(&pair, 0xBBB0U, 2U); /* wrong owner no-op */
+    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 1U);
+    pc_pair_consume(&pair, 0xAAA0U, 2U);
+    pc_pair_consume(NULL, 0xAAA0U, 2U);
+    assert(pc_pair_should_bypass(&pair, 0xAAA0U, 2U, 0U, 0U) == 0U);
+    assert(pc_pair_should_bypass(NULL, 0U, 0U, 0U, 0U) == 0U);
+
+    pc_ctx_t ctx;
+    assert(pc_ctx_init(&ctx) == PC_STATUS_OK);
+    pc_shooting_pkt_t off_pkt = {PC_IPC_KIND_CMD, 0U, PC_IPC_CMD_SHOOTING, 1U, 0U};
+    assert(pc_fastoff_eligible(&ctx, &pair, &off_pkt, 0U, 0U, 0U, 0U, 0U, 0U) == 1U);
+    assert(pc_fastoff_eligible(NULL, &pair, &off_pkt, 0U, 0U, 0U, 0U, 0U, 0U) == 0U);
+    assert(pc_fastoff_eligible(&ctx, &pair, &off_pkt, 0x10U, 0U, 0U, 0U, 0U, 0U) == 0U);
+    assert(pc_fastoff_eligible(&ctx, &pair, &off_pkt, 0U, 0x01U, 0U, 0U, 0U, 0U) == 0U);
+    assert(pc_fastoff_eligible(&ctx, &pair, &off_pkt, 0U, 0U, 1U, 0U, 0U, 0U) == 0U);
+    pc_pair_mark(&pair, 0xAAA0U, 0U, 0x11U);
+    assert(pc_fastoff_eligible(&ctx, &pair, &off_pkt, 0U, 0U, 0U, 0U, 0U, 0U) == 0U);
+    pc_pair_consume(&pair, 0xAAA0U, 0U);
+    off_pkt.enabled = 1U;
+    assert(pc_fastoff_eligible(&ctx, &pair, &off_pkt, 0U, 0U, 0U, 0U, 0U, 0U) == 0U);
+}
+
+int main(void) {
+    test_time_and_clamping();
+    test_setting_and_shooting_state_machine();
+    test_raw_pressure_and_frame_meta();
+    test_tokens_pairs_and_fastoff();
+    puts("PASS: precapture pc_core.c unit, boundary, and atomic state tests");
+    return 0;
+}

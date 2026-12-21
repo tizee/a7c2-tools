@@ -30,6 +30,7 @@ Licenses:
 - [A7CR FL2/FL3 research](https://github.com/lzh2016zzz/a7cr-fl23-research/tree/43ba74441c8f10459ade41e84a379ad8005e6ef4): parameter, label and WBI methodology. A7C II offsets were located independently; A7CR offsets are not flashed directly.
 - [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware): A7R V FL2/FL3 firmware adaptation and RAW color research; reference for porting the FL2/FL3 color data.
 - [A7C II service-mode research](https://github.com/YuuLuo/a7c2-service-preload/tree/1619f938663a36d41e72302a8cfee89a0f6acd1a), documentation CC BY-SA 4.0. This tool uses native `libJit.so` loading, not the preload configuration or the clock-changing DEBUG command.
+- [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture) (by **cjryrx**, non-commercial research): reverse-engineering source for Sony ILCE-7CM2 2.01 native precapture activation, half-press triggering and lifecycle fixes. This repository relocates CP code and state into the shared `A7_FIXED` arena, refactors core state logic into freestanding C11 with explicit SMP atomics, restores the native 500ms table entry while keeping the 800ms safety cap, and enforces composition/sound guards. These modifications do not imply upstream endorsement, remain strictly non-commercial research, and are not physically hardware-qualified.
 - The Adobe DNG specification/SDK documents the DCP format. This tool implements only limited look/tone stages, not the complete Adobe renderer.
 
 ## Third-party components in the packages

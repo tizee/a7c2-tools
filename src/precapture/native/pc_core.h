@@ -1,0 +1,83 @@
+/* Public C11 API for Sony ILCE-7CM2 precapture state, policies, and guards.
+ *
+ * All functions are freestanding (no libc), bounded, non-recursive, and safe
+ * for both Cortex-A9 Thumb-2 / AArch64 targets and host ASan+UBSan testing.
+ */
+#ifndef A7C2_PC_CORE_H
+#define A7C2_PC_CORE_H
+
+#include "pc_types.h"
+
+/* Initialize ctx to ready/disabled with high-efficiency default window (500ms). */
+pc_status_t pc_ctx_init(pc_ctx_t *ctx);
+
+/* Map native 20-entry menu index (0..19) to milliseconds (index 14 = 500ms). */
+pc_status_t pc_time_ms_for_index(uint32_t index, uint32_t *out_ms);
+
+/* Clamp requested precapture window to PC_MAX_WINDOW_MS (800ms). */
+uint32_t pc_clamp_window_ms(uint32_t requested_ms);
+
+/* Map IPC trigger code (1..3) to CP hardware bitmask. */
+pc_status_t pc_trigger_mask_from_code(uint32_t trigger_code, uint32_t *out_mask);
+
+/* Validate and stage an IPC 0x4172 setting packet into ctx. */
+pc_status_t pc_apply_setting(pc_ctx_t *ctx, const pc_setting_pkt_t *pkt);
+
+/* Validate an IPC 0x4173 shooting request and transition IDLE -> QUEUED. */
+pc_status_t pc_begin_shooting(pc_ctx_t *ctx, const pc_shooting_pkt_t *pkt,
+                              uint32_t route, uint32_t *out_generation);
+
+/* Roll back QUEUED -> IDLE when native event enqueue fails. */
+void pc_abort_queued(pc_ctx_t *ctx);
+
+/* Check whether an incoming CAPCON event matches the current transaction. */
+uint32_t pc_event_matches(const pc_ctx_t *ctx, uint32_t ev_seq,
+                          uint32_t ev_tag, uint32_t ev_gen);
+
+/* Decide action for a matched CAPCON event (APPLY, RESERVE, or DROP). */
+pc_event_action_t pc_event_step(pc_ctx_t *ctx, uint32_t is_busy, uint32_t ev_wake);
+
+/* Record QUEUED -> DEFERRED after native retry ring reservation succeeds.
+ * Returns 1 if caller should clear G+0xf1 bit0 (first defer), else 0. */
+uint32_t pc_mark_deferred(pc_ctx_t *ctx);
+
+/* Record ring reservation failure and return status to send to AP (0xF001). */
+uint32_t pc_fail_reserve(pc_ctx_t *ctx);
+
+/* Complete APPLIED transaction and clear pending -> IDLE before replying. */
+pc_status_t pc_complete_applied(pc_ctx_t *ctx, uint32_t ev_seq,
+                                uint32_t ev_tag, uint32_t ev_gen);
+
+/* Read effective window in ms for cp_time_config (returns 0 if not ready). */
+uint32_t pc_effective_window_ms(const pc_ctx_t *ctx);
+
+/* Determine whether RAW buffer pool pressure requires discarding an old frame. */
+uint32_t pc_should_discard_raw(uint32_t queue_count, uint32_t format_id,
+                               uint32_t pool_alloc, uint32_t pool_free,
+                               uint32_t pool_limit);
+
+/* Shared predicate for type-2 stage-4 precache frames (VDF token & lamp filter). */
+uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta);
+
+/* Convert native CP handle VA to 0..499 pool index without libcalls. */
+pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index);
+
+/* Atomic token operations for 500-slot VDF completion table. */
+void pc_token_publish(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
+uint32_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
+void pc_token_clear(pc_token_slot_t *slot);
+
+/* SMP-safe atomic receiver-pair bitmap tracking (slots 0..12). */
+void pc_pair_mark(pc_pair_state_t *pair, uint32_t owner, uint32_t slot, uint8_t g_f1);
+void pc_pair_consume(pc_pair_state_t *pair, uint32_t owner, uint32_t slot);
+uint32_t pc_pair_should_bypass(const pc_pair_state_t *pair, uint32_t owner,
+                               uint32_t slot, uint32_t active_flag,
+                               uint8_t entry_flag);
+
+/* Check whether an incoming disable IPC qualifies for fastoff acknowledgement. */
+uint32_t pc_fastoff_eligible(const pc_ctx_t *ctx, const pc_pair_state_t *pair,
+                             const pc_shooting_pkt_t *pkt, uint8_t g_f0,
+                             uint8_t g_f1, uint32_t ctrl_1c, uint32_t ctrl_0c,
+                             uint32_t ctrl_3c, uint8_t capcon_2d);
+
+#endif /* A7C2_PC_CORE_H */

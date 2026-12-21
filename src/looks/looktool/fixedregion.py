@@ -30,22 +30,24 @@ def _value(register, value):
             f'movt {register},#{value >> 16}']
 
 
-def prepare(cp, code, data):
+def prepare(cp, code, data, *, state_init=b''):
     """Build an isolated, exactly reversible CP candidate without publishing it."""
-    cp, code, data = bytes(cp), bytes(code), bytes(data)
+    cp, code, data, state_init = bytes(cp), bytes(code), bytes(data), bytes(state_init)
     if len(cp) != 0x1140B80:
         raise ValueError('This CP layout requires the existing original file extent')
-    if not 0 < len(code) <= SOURCE_CODE_END-SOURCE_CODE_START:
+    state_init_offset = (len(code) + 3) & ~3
+    source_code_blob = code + bytes(state_init_offset - len(code)) + state_init if state_init else code
+    if not 0 < len(source_code_blob) <= SOURCE_CODE_END-SOURCE_CODE_START:
         raise ValueError('Code exceeds the declared existing source-file window')
-    if not 0 < len(data) <= len(cp)-SOURCE_DATA_START:
+    if len(data) > len(cp)-SOURCE_DATA_START:
         raise ValueError('Data exceeds the declared existing source-file tail')
-    if len(code) > STATE_START-CODE_START or len(data) > REGION_END-DATA_START:
+    if len(code) > STATE_START-CODE_START or len(state_init) > DATA_START-STATE_START or len(data) > REGION_END-DATA_START:
         raise ValueError('Fixed payload overlaps another fixed subregion')
     text_fields=struct.unpack_from('<3I',cp,0x20124)
     data_fields=struct.unpack_from('<3I',cp,0x2013C)
     if text_fields not in ((0,0xB07490,0x128000),(0,0xB07FB0,0x128000)):
         raise ValueError('Source text extent is not the original or retained look window')
-    if data_fields not in ((0xF9F000,0x141B80,0x10C7000),(0xF9F000,0x142FA0,0x10C7000)):
+    if data_fields not in ((0xF9F000,0x141B80,0x10C7000),(0xF9F000,0x142AA0,0x10C7000),(0xF9F000,0x142FA0,0x10C7000)):
         raise ValueError('Source data extent differs from the retained look layout')
     expected = ((0x20130, (0xB08000, 0x496B84, 0xC30000)),
                 (0x20148, (0x10E2000, 0x97BF5C, 0x120A000)),
@@ -105,12 +107,18 @@ def prepare(cp, code, data):
               *_value('r0',REGION_START),*_value('r1',REGION_END-REGION_START),
               'bl 0x108c54',
               *_value('r0',CODE_START),*_value('r1',BASE+SOURCE_CODE_START),
-              *_value('r2',len(code)),'bl 0x108a04',
-              *_value('r0',DATA_START),*_value('r1',BASE+SOURCE_DATA_START),
-              *_value('r3',0x03E42000),'ldrb r3,[r3]','cmp r3,#0',
-              f'movwne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)&65535}',
-              f'movtne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)>>16}',
-              *_value('r2',len(data)),'bl 0x108a04','dsb sy','isb sy',*restore]
+              *_value('r2',len(code)),'bl 0x108a04']
+    if state_init:
+        copier += [*_value('r0',STATE_START),
+                   *_value('r1',BASE+SOURCE_CODE_START+state_init_offset),
+                   *_value('r2',len(state_init)),'bl 0x108a04']
+    if data:
+        copier += [*_value('r0',DATA_START),*_value('r1',BASE+SOURCE_DATA_START),
+                   *_value('r3',0x03E42000),'ldrb r3,[r3]','cmp r3,#0',
+                   f'movwne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)&65535}',
+                   f'movtne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)>>16}',
+                   *_value('r2',len(data)),'bl 0x108a04']
+    copier += ['dsb sy','isb sy',*restore]
     copy_bytes = asm(copier,copy_at)
     map_at = (copy_at+len(copy_bytes)+3)&~3
     mapper = ['push {r4,lr}','bl 0x108768',*save]
@@ -141,7 +149,7 @@ def prepare(cp, code, data):
             raise ValueError('Declared source window already occupied at '+hex(start))
 
     target = bytearray(cp)
-    patches = {BOOT_STUB_FILE:stub,SOURCE_CODE_START:code,SOURCE_DATA_START:data,
+    patches = {BOOT_STUB_FILE:stub,SOURCE_CODE_START:source_code_blob,
                TABLE_VA-BASE:table,
                0x1083A0-BASE:asm([f'bl {copy_at}'],0x1083A0),
                0x108520-BASE:asm([f'bl {map_at}'],0x108520),
@@ -151,6 +159,8 @@ def prepare(cp, code, data):
                getter_va-BASE:getter,
                0x20128:struct.pack('<I',text_fields[1]+len(getter)),
                0x20134:struct.pack('<I',0x496B84+TABLE_CAPACITY)}
+    if data:
+        patches[SOURCE_DATA_START]=data
     windows=[]
     previous_end=0
     for at,payload in sorted(patches.items()):

@@ -212,8 +212,16 @@ def inspect(cp):
     at=PROFILE_CHANGE_HOOK-BASE
     notification=cp[at:at+len(PROFILE_CHANGE_ORIGINAL)]!=PROFILE_CHANGE_ORIGINAL
     code,patches,info=generate(profile_change_notification=notification)
+    from .fixedarena import PRECAPTURE_VENEER_START, PRECAPTURE_VENEER_END, is_valid_veneer_slice
     for at,raw in patches.items():
-        if cp[at:at+len(raw)]!=raw:
+        if at==START-BASE:
+            rel_lo=PRECAPTURE_VENEER_START-START
+            rel_hi=PRECAPTURE_VENEER_END-START
+            actual=cp[at:at+len(raw)]
+            if (actual[:rel_lo]!=raw[:rel_lo] or actual[rel_hi:]!=raw[rel_hi:] or
+                    not is_valid_veneer_slice(actual[rel_lo:rel_hi])):
+                raise ValueError('Fixed look consumer differs at '+hex(at))
+        elif cp[at:at+len(raw)]!=raw:
             raise ValueError('Fixed look consumer differs at '+hex(at))
     if cp[ROOT_VA-BASE:ROOT_VA-BASE+8]!=struct.pack('<2I',DATA_START,DATA_BYTES):
         raise ValueError('Fixed look base/size differs')

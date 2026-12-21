@@ -189,9 +189,16 @@ static void test_tokens_pairs_and_fastoff(void) {
     assert(pc_token_commit(NULL, 0x1000U, 0x55U) == PC_COMMIT_ERR_ARG);
     assert(pc_token_commit(&tok, 0U, 0x55U) == PC_COMMIT_ERR_ARG);
     assert(pc_token_commit(&tok, 0x1002U, 0x55U) == PC_COMMIT_ERR_ARG);
-    assert(pc_token_claim(&tok, 0U, 0x55U) == PC_CLAIM_NONE);
-    assert(pc_token_claim(&tok, 0x1002U, 0x55U) == PC_CLAIM_NONE);
-    assert(pc_token_claim(NULL, 0x1000U, 0x55U) == PC_CLAIM_NONE);
+    assert(pc_token_claim(&tok, 0U, 0x55U, 1U) == PC_CLAIM_NONE);
+    assert(pc_token_claim(&tok, 0x1002U, 0x55U, 1U) == PC_CLAIM_NONE);
+    assert(pc_token_claim(NULL, 0x1000U, 0x55U, 1U) == PC_CLAIM_NONE);
+    /* Ordinary non-precache frame (claim_empty=0) leaves EMPTY untouched. */
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 0U) == PC_CLAIM_NONE && tok.packed == 0U);
+    /* Precache frame at Stage 6 before Stage 4 reserves claims EMPTY -> CONSUMED. */
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_NATIVE_OWNED);
+    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_ALREADY_OWNED);
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_ALREADY_DONE);
+    pc_token_clear(&tok);
 
     /* Normal 5-state lifecycle: EMPTY -> RESERVED -> READY -> CONSUMED -> clear. */
     assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_RESERVED);
@@ -210,25 +217,25 @@ static void test_tokens_pairs_and_fastoff(void) {
     assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_ALREADY_OWNED);
     /* Different owner still sees CONFLICT / NONE. */
     assert(pc_token_reserve(&tok, 0x2000U, 0x66U) == PC_TOKEN_CONFLICT);
-    assert(pc_token_claim(&tok, 0x2000U, 0x66U) == PC_CLAIM_NONE);
+    assert(pc_token_claim(&tok, 0x2000U, 0x66U, 1U) == PC_CLAIM_NONE);
     /* Stage 6 claims READY -> CONSUMED exactly once; duplicate stage 6 gets ALREADY_DONE. */
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U) == PC_CLAIM_RUN_JOB);
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_RUN_JOB);
     assert(pc_token_is_owned(&tok, 0x1000U, 0x55U) == 1U);
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U) == PC_CLAIM_ALREADY_DONE);
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_ALREADY_DONE);
     /* Different frame at stage 6 on CONSUMED slot gets NONE (not mis-attributed). */
-    assert(pc_token_claim(&tok, 0x2000U, 0x66U) == PC_CLAIM_NONE);
+    assert(pc_token_claim(&tok, 0x2000U, 0x66U, 1U) == PC_CLAIM_NONE);
     /* Handle reallocation clears CONSUMED -> EMPTY. */
     pc_token_clear(&tok);
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U) == PC_CLAIM_NONE);
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 0U) == PC_CLAIM_NONE);
 
     /* Concurrent Stage 6 during RESERVED: RESERVED -> HANDOFF -> commit runs job. */
     assert(pc_token_reserve(&tok, 0x4000U, 0x88U) == PC_TOKEN_RESERVED);
-    assert(pc_token_claim(&tok, 0x4000U, 0x88U) == PC_CLAIM_HANDED_OFF);
+    assert(pc_token_claim(&tok, 0x4000U, 0x88U, 1U) == PC_CLAIM_HANDED_OFF);
     /* Duplicate stage 6 while HANDOFF reports ALREADY_DONE. */
-    assert(pc_token_claim(&tok, 0x4000U, 0x88U) == PC_CLAIM_ALREADY_DONE);
+    assert(pc_token_claim(&tok, 0x4000U, 0x88U, 1U) == PC_CLAIM_ALREADY_DONE);
     /* Stage 4 commit sees HANDOFF -> transitions to CONSUMED and returns RUN_JOB. */
     assert(pc_token_commit(&tok, 0x4000U, 0x88U) == PC_COMMIT_RUN_JOB);
-    assert(pc_token_claim(&tok, 0x4000U, 0x88U) == PC_CLAIM_ALREADY_DONE);
+    assert(pc_token_claim(&tok, 0x4000U, 0x88U, 1U) == PC_CLAIM_ALREADY_DONE);
     pc_token_clear(&tok);
 
     /* Clear during RESERVED prevents stale commit resurrection (PC_COMMIT_INVALIDATED). */
@@ -236,7 +243,7 @@ static void test_tokens_pairs_and_fastoff(void) {
     pc_token_clear(&tok);
     pc_token_clear(NULL);
     assert(pc_token_commit(&tok, 0x3000U, 0x77U) == PC_COMMIT_INVALIDATED);
-    assert(pc_token_claim(&tok, 0x3000U, 0x77U) == PC_CLAIM_NONE);
+    assert(pc_token_claim(&tok, 0x3000U, 0x77U, 0U) == PC_CLAIM_NONE);
 
     pc_pair_state_t pair;
     memset(&pair, 0, sizeof pair);

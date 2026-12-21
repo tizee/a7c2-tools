@@ -1,12 +1,12 @@
 """Unicorn ARMv7-A Thumb-2 and AArch64 ABI/control-flow tests for compiled precapture payloads."""
 import struct
 import pytest
-from unicorn import Uc, UC_ARCH_ARM, UC_ARCH_ARM64, UC_MODE_ARM, UC_MODE_THUMB, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
+from unicorn import Uc, UC_ARCH_ARM, UC_ARCH_ARM64, UC_MODE_ARM, UC_MODE_THUMB, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import (
     UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
     UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
     UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11,
-    UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
+    UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR,
 )
 from unicorn.arm64_const import (
     UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3,
@@ -661,26 +661,185 @@ def test_cp_vdf_stock_continuation_prevents_double_finish_and_premature_job():
     assert struct.unpack('<2I', h.uc.mem_read(slot_23_va, 8)) == (frame_a | 2, 0xDDDD)
 
 
+def test_cp_vdf_dual_context_preemption_before_and_after_reserve():
+    """Finding 11: Real dual-stack/dual-context Unicorn preemption before & after pc_token_reserve."""
+    compiled = compile_precapture()
+    vtbl_slot_va = 0x00D28098 + 0x1C
+
+    def new_dual_harness():
+        h, dev_addr, vdf_calls, job_calls = _setup_vdf_harness(compiled['cp'], install_stock_continuation=True)
+        h.uc.mem_map(h.SCRATCH + 0x10000, 0x10000)
+        stack_s4 = h.STACK + 0xE000
+        stack_s6 = h.STACK + 0x6000
+
+        def run_stage6(handle_va):
+            h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 6))
+            h.uc.reg_write(UC_ARM_REG_R0, handle_va)
+            h.uc.reg_write(UC_ARM_REG_SP, stack_s6)
+            h.uc.reg_write(UC_ARM_REG_LR, h.STOP | 1)
+            h.uc.emu_start(h.veneers['cp_capture_done_token'] | 1, h.STOP, count=10000)
+            assert (h.uc.reg_read(UC_ARM_REG_PC) & ~1) == h.STOP
+            assert h.uc.reg_read(UC_ARM_REG_SP) == stack_s6
+
+        def start_stage4(handle_va):
+            h.uc.reg_write(UC_ARM_REG_R0, handle_va)
+            h.uc.reg_write(UC_ARM_REG_SP, stack_s4)
+            h.uc.reg_write(UC_ARM_REG_LR, h.STOP | 1)
+            h.uc.emu_start(h.veneers['cp_capture_done_token'] | 1, h.STOP, count=10000)
+
+        def resume_stage4(saved_ctx):
+            h.uc.context_restore(saved_ctx)
+            pc = h.uc.reg_read(UC_ARM_REG_PC)
+            thumb_bit = 1 if (h.uc.reg_read(UC_ARM_REG_CPSR) & 0x20) else 0
+            h.uc.emu_start(pc | thumb_bit, h.STOP, count=10000)
+            assert (h.uc.reg_read(UC_ARM_REG_PC) & ~1) == h.STOP
+            assert h.uc.reg_read(UC_ARM_REG_SP) == stack_s4
+            assert h.uc.reg_read(UC_ARM_REG_R0) == 0
+
+        return h, dev_addr, vdf_calls, job_calls, start_stage4, resume_stage4, run_stage6
+
+    # 1. Preempt Stage 4 at native_cp_device_state_getter (BEFORE pc_token_reserve)
+    h, _, vdf_calls, job_calls, start_s4, resume_s4, run_s6 = new_dual_harness()
+    frame_a = h.SCRATCH + 0x1000
+    handle_0 = 0x01A31F4C + 40 * 68
+    slot_0 = 0x02880040 + 40 * 8
+    _write_precache_handle(h, handle_0, frame_a, stage=4, tag=0x1010)
+    orig_dev_get = h.hooks[h.native_addrs['dev_get']]
+    paused_1 = [False]
+
+    def pause_at_dev_get(hh):
+        if not paused_1[0]:
+            paused_1[0] = True
+            hh.uc.emu_stop()
+            return
+        orig_dev_get(hh)
+
+    h.hooks[h.native_addrs['dev_get']] = pause_at_dev_get
+    start_s4(handle_0)
+    assert paused_1[0]
+    assert struct.unpack('<2I', h.uc.mem_read(slot_0, 8)) == (0, 0)
+    s4_ctx = h.uc.context_save()
+    h.hooks[h.native_addrs['dev_get']] = orig_dev_get
+    run_s6(handle_0)
+    assert len(vdf_calls) == 1 and len(job_calls) == 1
+    assert struct.unpack('<2I', h.uc.mem_read(slot_0, 8)) == (frame_a | 3, 0x1010)
+    resume_s4(s4_ctx)
+    run_s6(handle_0)
+    assert len(vdf_calls) == 1, f'Pre-reserve (getter) preemption ran VDF {len(vdf_calls)} times'
+    assert len(job_calls) == 1, f'Pre-reserve (getter) preemption ran job {len(job_calls)} times'
+    assert struct.unpack('<2I', h.uc.mem_read(slot_0, 8)) == (frame_a | 3, 0x1010)
+
+    # 2. Preempt Stage 4 right after reading vtbl+0x1C (immediately BEFORE pc_token_reserve)
+    h, _, vdf_calls, job_calls, start_s4, resume_s4, run_s6 = new_dual_harness()
+    handle_1 = 0x01A31F4C + 41 * 68
+    slot_1 = 0x02880040 + 41 * 8
+    _write_precache_handle(h, handle_1, frame_a, stage=4, tag=0x2020)
+    saw_vtbl = [False]
+    paused_2 = [False]
+
+    def on_vtbl_read(uc, access, addr, size, value, _):
+        if addr == vtbl_slot_va:
+            saw_vtbl[0] = True
+
+    def on_code_pause(uc, addr, size, _):
+        if saw_vtbl[0] and not paused_2[0]:
+            cpsr = uc.reg_read(UC_ARM_REG_CPSR)
+            it_state = ((cpsr >> 10) & 0x3F) | (((cpsr >> 25) & 0x3) << 6)
+            if it_state == 0:
+                paused_2[0] = True
+                uc.emu_stop()
+
+    hk_v = h.uc.hook_add(UC_HOOK_MEM_READ, on_vtbl_read, begin=vtbl_slot_va, end=vtbl_slot_va + 3)
+    hk_c = h.uc.hook_add(UC_HOOK_CODE, on_code_pause)
+    start_s4(handle_1)
+    h.uc.hook_del(hk_v)
+    h.uc.hook_del(hk_c)
+    assert paused_2[0]
+    assert struct.unpack('<2I', h.uc.mem_read(slot_1, 8)) == (0, 0)
+    s4_ctx = h.uc.context_save()
+    run_s6(handle_1)
+    assert len(vdf_calls) == 1 and len(job_calls) == 1
+    resume_s4(s4_ctx)
+    run_s6(handle_1)
+    assert len(vdf_calls) == 1, f'Pre-reserve (post-vtbl) preemption ran VDF {len(vdf_calls)} times'
+    assert len(job_calls) == 1, f'Pre-reserve (post-vtbl) preemption ran job {len(job_calls)} times'
+    assert struct.unpack('<2I', h.uc.mem_read(slot_1, 8)) == (frame_a | 3, 0x2020)
+
+    # 3. Preempt Stage 4 inside finish(dev) (AFTER RESERVED) with real Stage 6 execution
+    h, _, vdf_calls, job_calls, start_s4, resume_s4, run_s6 = new_dual_harness()
+    handle_2 = 0x01A31F4C + 42 * 68
+    slot_2 = 0x02880040 + 42 * 8
+    _write_precache_handle(h, handle_2, frame_a, stage=4, tag=0x3030)
+    orig_vdf = h.hooks[0x006E53B0]
+    paused_3 = [False]
+
+    def pause_at_vdf(hh):
+        if not paused_3[0]:
+            paused_3[0] = True
+            hh.uc.emu_stop()
+            return
+        orig_vdf(hh)
+
+    h.hooks[0x006E53B0] = pause_at_vdf
+    start_s4(handle_2)
+    assert paused_3[0]
+    assert struct.unpack('<2I', h.uc.mem_read(slot_2, 8)) == (frame_a | 1, 0x3030)
+    s4_ctx = h.uc.context_save()
+    h.hooks[0x006E53B0] = orig_vdf
+    run_s6(handle_2)
+    assert vdf_calls == [] and job_calls == []
+    assert struct.unpack('<2I', h.uc.mem_read(slot_2, 8)) == (frame_a | 2, 0x3030)
+    resume_s4(s4_ctx)
+    run_s6(handle_2)
+    assert len(vdf_calls) == 1 and len(job_calls) == 1
+    assert struct.unpack('<2I', h.uc.mem_read(slot_2, 8)) == (frame_a | 3, 0x3030)
+
+    # 4. Ordinary non-precache frame (capture_type != 2): Stage 6 preserves stock native path
+    #    and leaves token slot EMPTY (0).
+    h, _, vdf_calls, job_calls, _, _, _ = new_dual_harness()
+    handle_3 = 0x01A31F4C + 43 * 68
+    slot_3 = 0x02880040 + 43 * 8
+    _write_precache_handle(h, handle_3, frame_a, stage=6, tag=0x4040)
+    h.uc.mem_write(frame_a + 0x66E8, struct.pack('<I', 1))  # ordinary capture_type=1
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_3}) == 0
+    assert len(vdf_calls) == 1 and len(job_calls) == 1
+    assert struct.unpack('<2I', h.uc.mem_read(slot_3, 8)) == (0, 0)
+
+
 def test_cp_frame_null_and_alignment_guards_before_dereference():
-    """Finding 8: Null or non-4-byte-aligned frame pointers must be rejected BEFORE any dereference."""
+    """Finding 8 & 12: Patch code must never dereference null or non-4-byte-aligned frame pointers."""
     compiled = compile_precapture()
     h, dev_addr, vdf_calls = _setup_vdf_harness(compiled['cp'])
     handle_va = 0x01A31F4C + 30 * 68
+    bad_reads = []
 
-    for bad_frame in (0, h.SCRATCH + 1, h.SCRATCH + 2, h.SCRATCH + 3):
-        # Stage 4: must not read bad_frame+0x66e8 or bad_frame+0x208; falls through safely
-        h.uc.mem_write(handle_va, struct.pack('<I', bad_frame))
-        h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 4))
-        h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va},
-              stop_at=h.native_addrs['capture_done_orig'])
-        assert vdf_calls == []
+    def on_bad_read(uc, access, addr, size, value, _):
+        bad_reads.append(addr)
 
-        # Stage 6: must not read bad_frame+0x208; falls through safely
-        h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 6))
-        h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va},
-              stop_at=h.native_addrs['capture_done_orig'])
+    hk_low = h.uc.hook_add(UC_HOOK_MEM_READ, on_bad_read, begin=0x0, end=0xFFFF)
+    hk_scr = h.uc.hook_add(UC_HOOK_MEM_READ, on_bad_read, begin=h.SCRATCH, end=h.SCRATCH + 0xFFFF)
+    try:
+        for bad_frame in (0, h.SCRATCH + 1, h.SCRATCH + 2, h.SCRATCH + 3):
+            bad_reads.clear()
+            # Stage 4: must not read bad_frame+0x66e8 or bad_frame+0x208; falls through safely
+            h.uc.mem_write(handle_va, struct.pack('<I', bad_frame))
+            h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 4))
+            h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va},
+                  stop_at=h.native_addrs['capture_done_orig'])
+            assert vdf_calls == []
+            assert bad_reads == [], f'Stage 4 dereferenced bad frame {hex(bad_frame)}: {bad_reads}'
 
-        # Lamp filter: must not read bad_frame+0x66e8; falls through safely to lamp_resume
-        h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 4))
-        h.run(h.veneers['precache_exposure_filter'], regs={UC_ARM_REG_R0: handle_va},
-              stop_at=h.native_addrs['lamp_resume'])
+            # Stage 6: must not read bad_frame+0x208 or bad_frame+0x66e8; falls through safely
+            h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 6))
+            h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va},
+                  stop_at=h.native_addrs['capture_done_orig'])
+            assert bad_reads == [], f'Stage 6 dereferenced bad frame {hex(bad_frame)}: {bad_reads}'
+
+            # Lamp filter: patch code itself must not read bad_frame before handing back to native
+            h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 4))
+            h.run(h.veneers['precache_exposure_filter'], regs={UC_ARM_REG_R0: handle_va},
+                  stop_at=h.native_addrs['lamp_resume'])
+            assert bad_reads == [], f'Lamp filter dereferenced bad frame {hex(bad_frame)}: {bad_reads}'
+    finally:
+        h.uc.hook_del(hk_low)
+        h.uc.hook_del(hk_scr)

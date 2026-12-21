@@ -116,7 +116,8 @@ typedef enum {
     PC_CLAIM_RUN_JOB = 0,
     PC_CLAIM_HANDED_OFF = 1,
     PC_CLAIM_ALREADY_DONE = 2,
-    PC_CLAIM_NONE = 3
+    PC_CLAIM_NATIVE_OWNED = 3,
+    PC_CLAIM_NONE = 4
 } pc_token_claim_t;
 
 typedef enum {

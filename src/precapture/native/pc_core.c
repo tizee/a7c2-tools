@@ -353,7 +353,8 @@ pc_token_commit_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_
     return PC_COMMIT_INVALIDATED;
 }
 
-pc_token_claim_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
+pc_token_claim_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner,
+                                uint32_t tag, uint32_t claim_empty) {
     if (slot == NULL || pc_owner_valid(owner) == 0U) {
         return PC_CLAIM_NONE;
     }
@@ -361,6 +362,16 @@ pc_token_claim_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner, uint32_t 
     uint64_t consumed = pc_pack_u32_pair(owner | PC_TOKEN_STATE_CONSUMED, tag);
     for (uint32_t spin = 0U; spin < PC_ATOMIC_MAX_SPINS; ++spin) {
         uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
+        if (current == 0U) {
+            if (claim_empty == 0U) {
+                return PC_CLAIM_NONE;
+            }
+            if (__atomic_compare_exchange_n(&slot->packed, &current, consumed, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                return PC_CLAIM_NATIVE_OWNED;
+            }
+            continue;
+        }
         if (pc_packed_matches_owner(current, owner, tag) == 0U) {
             return PC_CLAIM_NONE;
         }

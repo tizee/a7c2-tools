@@ -333,6 +333,11 @@ static uint32_t cp_try_early_vdf(uintptr_t handle) {
     if (finish_va == 0U) {
         return 0U;
     }
+    /* Re-verify handle still points to the same frame before reserving slot
+     * so a handle reallocation before reserve cannot plant a stale token. */
+    if ((uintptr_t)rd_u32(handle) != frame) {
+        return 0U;
+    }
     pc_token_reserve_t res = pc_token_reserve(slot, (uint32_t)frame, tag);
     if (res == PC_TOKEN_ALREADY_OWNED) {
         return 1U;
@@ -364,12 +369,16 @@ static uint32_t cp_handle_stage6(uintptr_t handle) {
         return 0U;
     }
     uint32_t tag = rd_u32(frame + 0x208U);
-    switch (pc_token_claim(&pc_arena()->tokens[idx], (uint32_t)frame, tag)) {
+    /* Only type-2 precache frames claim EMPTY -> CONSUMED to prevent a preempted
+     * stage 4 from running VDF finish a second time; ordinary frames stay untouched. */
+    uint32_t is_type2 = (rd_u32(frame + 0x66E8U) == 2U) ? 1U : 0U;
+    switch (pc_token_claim(&pc_arena()->tokens[idx], (uint32_t)frame, tag, is_type2)) {
     case PC_CLAIM_RUN_JOB:
         return 2U;
     case PC_CLAIM_HANDED_OFF:
     case PC_CLAIM_ALREADY_DONE:
         return 1U;
+    case PC_CLAIM_NATIVE_OWNED:
     case PC_CLAIM_NONE:
     default:
         return 0U;
@@ -395,6 +404,9 @@ void pc_cp_pool_alloc_clear_impl(uint32_t pool_va, uint32_t handle_va) {
     }
 }
 
+/* Patch-level boundary guard: avoids dereferencing an invalid frame inside our
+ * hook; returning 0U hands off to stock 0x00B17427 (whose caller contract assumes
+ * a valid frame pointer). */
 uint32_t pc_cp_lamp_suppress_impl(uintptr_t handle) {
     uintptr_t frame = load_valid_frame(handle);
     if (frame == 0U) {

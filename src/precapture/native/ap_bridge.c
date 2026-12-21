@@ -30,6 +30,11 @@ void bridge_setting(const uint32_t *req, uint32_t *out_err) {
         *out_err = 1U;
         return;
     }
+    /* Normalize unverified menu 0 (0x40) at the single 0x4172 gateway so direct
+     * RPC 0x12b menu updates can never leave staged_trigger=0x40 on CP. */
+    if (trig_idx == PC_TRIGGER_MENU_BOTH) {
+        trig_idx = PC_TRIGGER_MENU_HALFPRESS;
+    }
     pc_setting_pkt_t pkt;
     pkt.kind = (uint8_t)PC_IPC_KIND_CMD;
     pkt.pad0 = 0U;

@@ -157,11 +157,28 @@ def test_ap_bridge_500ms_restored_all_three_triggers_and_mode_exit():
     kind, pad0, cmd, seq, trig_code, win_ms = struct.unpack('<BBHIII', sent[0][1])
     assert (kind, cmd, seq, trig_code, win_ms) == (5, 0x4172, 77, 2, 500)
 
+    # 1b. Finding 26: direct RPC 0x12b call bridge_setting(trig=0) normalizes to IPC code 2 (0x10)
+    #     so CP staged_trigger never retains unverified 0x40 across a subsequent disable/mode-exit.
+    sent.clear()
+    h.uc.mem_write(req_addr, struct.pack('<3I', 79, 14, 0))
+    h.call('bridge_setting', req_addr, err_addr)
+    assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 0
+    assert len(sent) == 1
+    assert struct.unpack('<BBHIII', sent[0][1]) == (5, 0, 0x4172, 79, 2, 500)
+    # Also verify menu 2 (AF-ON) passes through as IPC code 3.
+    sent.clear()
+    h.uc.mem_write(req_addr, struct.pack('<3I', 80, 14, 2))
+    h.call('bridge_setting', req_addr, err_addr)
+    assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 0
+    assert len(sent) == 1
+    assert struct.unpack('<BBHIII', sent[0][1]) == (5, 0, 0x4172, 80, 3, 500)
+
     # 2. Invalid time index returns err=1 without sending IPC
+    sent.clear()
     h.uc.mem_write(req_addr, struct.pack('<3I', 78, 20, 1))
     h.call('bridge_setting', req_addr, err_addr)
     assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 1
-    assert len(sent) == 1
+    assert len(sent) == 0
 
     # 3. Finding 24: menu 0 (untested 0x41 Both path) normalizes to 1 (half-press, IPC code 2),
     #    while menu 1 (half-press, IPC code 2) and menu 2 (AF-ON, IPC code 3) pass through untouched.
@@ -190,6 +207,21 @@ def test_ap_bridge_500ms_restored_all_three_triggers_and_mode_exit():
         assert len(sent) == 2
         assert struct.unpack('<BBHIII', sent[0][1]) == (5, 0, 0x4172, 85 + menu_idx, expected_ipc_code, 500)
         assert struct.unpack('<BBHII', sent[1][1]) == (5, 0, 0x4173, 85 + menu_idx, 1)
+
+    # 3b. Fail-closed check: if setter fails to change menu 0 away from 0, reject with err=1 & zero IPC
+    sent.clear()
+    trig_set_calls.clear()
+    h.hooks[h.native_addrs['trig_set']] = lambda hh: (
+        trig_set_calls.append(hh.uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF),
+        hh.ret(),
+    )
+    h.uc.mem_write(h.SCRATCH + 0x104, struct.pack('<I', 0))
+    h.uc.mem_write(req_addr, struct.pack('<3I', 87, 0, 0))
+    h.call('bridge_shooting', req_addr, err_addr)
+    assert struct.unpack('<I', h.uc.mem_read(err_addr, 4))[0] == 1
+    assert trig_set_calls == [1]
+    assert sent == [], 'Must not send IPC when trigger setter failed to normalize menu 0'
+    h.hooks[h.native_addrs['trig_set']] = on_trig_set
 
     # Invalid trigger index (>= 3) is rejected without sending IPC
     sent.clear()
@@ -345,6 +377,47 @@ def test_cp_compiled_thumb_via_a7_fixed_and_veneers():
     assert h.run(h.syms['cp_setting'], regs={UC_ARM_REG_R0: pkt_addr}) == 1
     staged_trig, staged_ms = struct.unpack('<2I', h.uc.mem_read(0x0288001C, 8))
     assert (staged_trig, staged_ms) == (0x40, 900)
+    # Finding 26 end-to-end probe: AP bridge_setting(trig=0) -> CP cp_setting -> disable apply
+    # must write G+0xF1 = 0x10 (never stale 0x40).
+    ap_h = APHarness(compile_precapture()['ap'])
+    ap_sent = []
+    def _ap_send(hh):
+        pkt = bytes(hh.uc.mem_read(hh.uc.reg_read(UC_ARM64_REG_X1), hh.uc.reg_read(UC_ARM64_REG_X2)))
+        ap_sent.append(pkt)
+        hh.ret()
+    ap_h.hooks[ap_h.native_addrs['send']] = _ap_send
+    ap_h.uc.mem_write(ap_h.SCRATCH + 0x200, struct.pack('<3I', 3, 14, 0))
+    ap_h.call('bridge_setting', ap_h.SCRATCH + 0x200, ap_h.SCRATCH + 0x220)
+    assert len(ap_sent) == 1
+    h.uc.mem_write(pkt_addr, ap_sent[0])
+    assert h.run(h.syms['cp_setting'], regs={UC_ARM_REG_R0: pkt_addr}) == 1
+    assert struct.unpack('<2I', h.uc.mem_read(0x0288001C, 8)) == (0x10, 500)
+    # Apply a disable shooting transaction (0x4173 enabled=0) via cp_fastoff -> cp_event_entry
+    h.uc.mem_write(0x02880030, struct.pack('<I', 1))   # active_enabled = 1 (bypasses fastoff)
+    h.uc.mem_write(0x01A533A4 + 0xF1, b'\x11')
+    enq_ev = []
+    def _on_enq(hh):
+        enq_ev.append(bytes(hh.uc.mem_read(hh.uc.reg_read(UC_ARM_REG_R2), hh.uc.reg_read(UC_ARM_REG_R3))))
+        hh.ret(0)
+    h.hooks[h.native_addrs['enqueue']] = _on_enq
+    h.hooks[h.native_addrs['idle']] = lambda hh: hh.ret(0)
+    h.uc.mem_write(h.SCRATCH + 0x140, struct.pack('<BBHII', 5, 0, 0x4173, 44, 0))
+    assert h.run(h.syms['cp_fastoff'], regs={UC_ARM_REG_R0: h.SCRATCH + 0x140}) == 1
+    assert len(enq_ev) == 1
+    # Feed enqueued CAPCON event (ev[1..7]) into cp_event_entry -> applies disable cleanly
+    ev_ptr = h.SCRATCH + 0x180
+    capcon_ptr = h.SCRATCH + 0x1C0
+    h.uc.mem_write(ev_ptr, enq_ev[0][4:])
+    h.uc.mem_write(capcon_ptr, struct.pack('<4I', 0, h.SCRATCH + 0x300, 0, h.SCRATCH + 0x340))
+    h.run(h.veneers['cp_event_entry'],
+          regs={UC_ARM_REG_R4: ev_ptr, UC_ARM_REG_R5: capcon_ptr},
+          stop_at=h.native_addrs['event_resume'])
+    assert h.uc.mem_read(0x01A533A4 + 0xF1, 1) == b'\x10', 'Disable path must write G+0xF1=0x10, never 0x40'
+    # Complete applied transaction so subsequent fastoff test sees IDLE/active_enabled=0
+    h.hooks[h.native_addrs['event_done_native']] = lambda hh: hh.ret(0)
+    h.run(h.veneers['cp_event_done'], regs={UC_ARM_REG_R4: ev_ptr})
+    sent.clear()
+    h.hooks[h.native_addrs['enqueue']] = lambda hh: hh.ret(0)
 
     # 2. cp_time_config via 8-byte low veneer at 0x00C2FD00+ writes default 500ms
     ctrl = h.SCRATCH + 0x200

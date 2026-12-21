@@ -54,9 +54,9 @@
 #define PC_TRIGGER_MAX              3U
 #define PC_TRIGGER_DEFAULT_MASK     0x10U
 
-/* Frame pointer alignment and 5-state encoding in 64-bit pc_token_slot_t.packed.
+/* Frame pointer alignment and epoch-tagged 5-state encoding in 64-bit pc_token_slot_t.
  * Valid CP frame pointers are non-zero and 4-byte aligned (bits [1:0] == 0):
- *   packed == 0ULL                             -> EMPTY (no early VDF record)
+ *   low32 == 0U, high32 == alloc_epoch         -> EMPTY@epoch (ABA-safe across realloc)
  *   (owner | PC_TOKEN_STATE_READY, tag)        -> READY (VDF done, awaiting stage 6)
  *   (owner | PC_TOKEN_STATE_RESERVED, tag)     -> RESERVED (stage 4 running VDF finish)
  *   (owner | PC_TOKEN_STATE_HANDOFF, tag)      -> HANDOFF (stage 6 delegated job to stage 4)
@@ -99,11 +99,11 @@ typedef enum {
 } pc_pending_t;
 
 typedef enum {
-    PC_TOKEN_RESERVED = 0,
-    PC_TOKEN_ALREADY_OWNED = 1,
-    PC_TOKEN_CONFLICT = 2,
-    PC_TOKEN_ERR_ARG = 3
-} pc_token_reserve_t;
+    PC_VDF_ACT_NATIVE = 0U,
+    PC_VDF_ACT_SKIP = 1U,
+    PC_VDF_ACT_EARLY_FINISH = 2U,
+    PC_VDF_ACT_RUN_JOB = 3U
+} pc_vdf_action_t;
 
 typedef enum {
     PC_COMMIT_READY = 0,
@@ -111,14 +111,6 @@ typedef enum {
     PC_COMMIT_INVALIDATED = 2,
     PC_COMMIT_ERR_ARG = 3
 } pc_token_commit_t;
-
-typedef enum {
-    PC_CLAIM_RUN_JOB = 0,
-    PC_CLAIM_HANDED_OFF = 1,
-    PC_CLAIM_ALREADY_DONE = 2,
-    PC_CLAIM_NATIVE_OWNED = 3,
-    PC_CLAIM_NONE = 4
-} pc_token_claim_t;
 
 typedef enum {
     PC_ERR_NONE = 0U,
@@ -168,7 +160,17 @@ typedef struct {
     pc_ctx_t ctx;
     pc_token_slot_t tokens[PC_HANDLE_POOL_COUNT];
     pc_pair_state_t pair;
+    uint32_t token_alloc_seq;
+    uint32_t token_alloc_pad;
 } pc_arena_state_t;
+
+typedef struct {
+    uint64_t snap_packed;
+    uint32_t owner;
+    uint32_t tag;
+    uint32_t is_type2;
+    uint32_t early_ok;
+} pc_vdf_input_t;
 
 typedef struct {
     uint8_t kind;
@@ -214,7 +216,8 @@ _Static_assert(sizeof(pc_token_slot_t) == 8U, "pc_token_slot_t must be 8 bytes")
 _Static_assert(sizeof(pc_pair_state_t) == 32U, "pc_pair_state_t must be 32 bytes");
 _Static_assert(offsetof(pc_arena_state_t, tokens) == 0x40U, "tokens offset");
 _Static_assert(offsetof(pc_arena_state_t, pair) == 0xFE0U, "pair offset");
-_Static_assert(sizeof(pc_arena_state_t) == 0x1000U, "pc_arena_state_t must fit 4 KiB");
+_Static_assert(offsetof(pc_arena_state_t, token_alloc_seq) == 0x1000U, "token_alloc_seq offset");
+_Static_assert(sizeof(pc_arena_state_t) == 0x1008U, "pc_arena_state_t layout size");
 _Static_assert(sizeof(pc_arena_state_t) <= PC_STATE_SLOT_BYTES, "arena fits state slot");
 _Static_assert(sizeof(pc_setting_pkt_t) == 16U, "setting packet wire size");
 _Static_assert(sizeof(pc_shooting_pkt_t) == 12U, "shooting packet wire size");

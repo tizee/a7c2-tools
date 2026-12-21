@@ -38,6 +38,7 @@ static const uint32_t PC_TRIGGER_MASKS[PC_TRIGGER_MAX] = {
 /* Static prototypes. */
 static uint64_t pc_pack_u32_pair(uint32_t low, uint32_t high);
 static uint32_t pc_owner_valid(uint32_t owner);
+static uint32_t pc_packed_is_empty(uint64_t packed);
 static uint32_t pc_packed_matches_owner(uint64_t packed, uint32_t owner, uint32_t tag);
 static uint32_t pc_raw_weight(uint32_t format_id);
 static pc_status_t pc_release_with_reply(pc_ctx_t *ctx, uint32_t expected_pending,
@@ -295,33 +296,83 @@ pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index) {
     return PC_STATUS_OK;
 }
 
-uint32_t pc_token_is_owned(const pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
-    if (slot == NULL || pc_owner_valid(owner) == 0U) {
+uint64_t pc_token_load(const pc_token_slot_t *slot) {
+    if (slot == NULL) {
         return 0U;
     }
-    uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
-    return pc_packed_matches_owner(current, owner, tag);
+    return __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
 }
 
-pc_token_reserve_t pc_token_reserve(pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
-    if (slot == NULL || pc_owner_valid(owner) == 0U) {
-        return PC_TOKEN_ERR_ARG;
+pc_vdf_action_t pc_vdf_step_stage4(pc_token_slot_t *slot, const pc_vdf_input_t *in) {
+    if (slot == NULL || in == NULL || pc_owner_valid(in->owner) == 0U) {
+        return PC_VDF_ACT_NATIVE;
     }
-    uint64_t reserved = pc_pack_u32_pair(owner | PC_TOKEN_STATE_RESERVED, tag);
+    if (in->is_type2 == 0U) {
+        return PC_VDF_ACT_NATIVE;
+    }
+    uint32_t desired_state = (in->early_ok != 0U) ? PC_TOKEN_STATE_RESERVED : PC_TOKEN_STATE_CONSUMED;
+    uint64_t desired = pc_pack_u32_pair(in->owner | desired_state, in->tag);
     for (uint32_t spin = 0U; spin < PC_ATOMIC_MAX_SPINS; ++spin) {
         uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
-        if (pc_packed_matches_owner(current, owner, tag) != 0U) {
-            return PC_TOKEN_ALREADY_OWNED;
+        if (pc_packed_matches_owner(current, in->owner, in->tag) != 0U) {
+            return PC_VDF_ACT_SKIP;
         }
-        if (current != 0U) {
-            return PC_TOKEN_CONFLICT;
+        if (pc_packed_is_empty(current) == 0U) {
+            return (pc_packed_is_empty(in->snap_packed) != 0U) ? PC_VDF_ACT_SKIP : PC_VDF_ACT_NATIVE;
         }
-        if (__atomic_compare_exchange_n(&slot->packed, &current, reserved, 0,
+        if (pc_packed_is_empty(in->snap_packed) == 0U || current != in->snap_packed) {
+            return PC_VDF_ACT_SKIP;
+        }
+        if (__atomic_compare_exchange_n(&slot->packed, &current, desired, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            return PC_TOKEN_RESERVED;
+            return (in->early_ok != 0U) ? PC_VDF_ACT_EARLY_FINISH : PC_VDF_ACT_NATIVE;
         }
     }
-    return PC_TOKEN_CONFLICT;
+    return PC_VDF_ACT_SKIP;
+}
+
+pc_vdf_action_t pc_vdf_step_stage6(pc_token_slot_t *slot, const pc_vdf_input_t *in) {
+    if (slot == NULL || in == NULL || pc_owner_valid(in->owner) == 0U) {
+        return PC_VDF_ACT_NATIVE;
+    }
+    uint64_t handoff = pc_pack_u32_pair(in->owner | PC_TOKEN_STATE_HANDOFF, in->tag);
+    uint64_t consumed = pc_pack_u32_pair(in->owner | PC_TOKEN_STATE_CONSUMED, in->tag);
+    for (uint32_t spin = 0U; spin < PC_ATOMIC_MAX_SPINS; ++spin) {
+        uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
+        if (pc_packed_is_empty(current) != 0U) {
+            if (in->is_type2 == 0U) {
+                return PC_VDF_ACT_NATIVE;
+            }
+            if (pc_packed_is_empty(in->snap_packed) == 0U || current != in->snap_packed) {
+                return PC_VDF_ACT_SKIP;
+            }
+            if (__atomic_compare_exchange_n(&slot->packed, &current, consumed, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                return PC_VDF_ACT_NATIVE;
+            }
+            continue;
+        }
+        if (pc_packed_matches_owner(current, in->owner, in->tag) == 0U) {
+            return (pc_packed_is_empty(in->snap_packed) != 0U) ? PC_VDF_ACT_SKIP : PC_VDF_ACT_NATIVE;
+        }
+        uint32_t state = (uint32_t)(current & PC_TOKEN_STATE_MASK);
+        if (state == PC_TOKEN_STATE_READY) {
+            if (__atomic_compare_exchange_n(&slot->packed, &current, consumed, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                return PC_VDF_ACT_RUN_JOB;
+            }
+            continue;
+        }
+        if (state == PC_TOKEN_STATE_RESERVED) {
+            if (__atomic_compare_exchange_n(&slot->packed, &current, handoff, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                return PC_VDF_ACT_SKIP;
+            }
+            continue;
+        }
+        return PC_VDF_ACT_SKIP;
+    }
+    return PC_VDF_ACT_SKIP;
 }
 
 pc_token_commit_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
@@ -353,53 +404,15 @@ pc_token_commit_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_
     return PC_COMMIT_INVALIDATED;
 }
 
-pc_token_claim_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner,
-                                uint32_t tag, uint32_t claim_empty) {
-    if (slot == NULL || pc_owner_valid(owner) == 0U) {
-        return PC_CLAIM_NONE;
-    }
-    uint64_t handoff = pc_pack_u32_pair(owner | PC_TOKEN_STATE_HANDOFF, tag);
-    uint64_t consumed = pc_pack_u32_pair(owner | PC_TOKEN_STATE_CONSUMED, tag);
-    for (uint32_t spin = 0U; spin < PC_ATOMIC_MAX_SPINS; ++spin) {
-        uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
-        if (current == 0U) {
-            if (claim_empty == 0U) {
-                return PC_CLAIM_NONE;
-            }
-            if (__atomic_compare_exchange_n(&slot->packed, &current, consumed, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                return PC_CLAIM_NATIVE_OWNED;
-            }
-            continue;
-        }
-        if (pc_packed_matches_owner(current, owner, tag) == 0U) {
-            return PC_CLAIM_NONE;
-        }
-        uint32_t state = (uint32_t)(current & PC_TOKEN_STATE_MASK);
-        if (state == PC_TOKEN_STATE_READY) {
-            if (__atomic_compare_exchange_n(&slot->packed, &current, consumed, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                return PC_CLAIM_RUN_JOB;
-            }
-            continue;
-        }
-        if (state == PC_TOKEN_STATE_RESERVED) {
-            if (__atomic_compare_exchange_n(&slot->packed, &current, handoff, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                return PC_CLAIM_HANDED_OFF;
-            }
-            continue;
-        }
-        return PC_CLAIM_ALREADY_DONE;
-    }
-    return PC_CLAIM_NONE;
-}
-
-void pc_token_clear(pc_token_slot_t *slot) {
-    if (slot == NULL) {
+void pc_token_clear(pc_token_slot_t *slot, uint32_t *alloc_seq) {
+    if (slot == NULL || alloc_seq == NULL) {
         return;
     }
-    __atomic_store_n(&slot->packed, 0U, __ATOMIC_RELEASE);
+    uint32_t epoch = __atomic_add_fetch(alloc_seq, 1U, __ATOMIC_ACQ_REL);
+    if (epoch == 0U) {
+        epoch = __atomic_add_fetch(alloc_seq, 1U, __ATOMIC_ACQ_REL);
+    }
+    __atomic_store_n(&slot->packed, pc_pack_u32_pair(0U, epoch), __ATOMIC_RELEASE);
 }
 
 void pc_pair_mark(pc_pair_state_t *pair, uint32_t owner, uint32_t slot, uint8_t g_f1) {
@@ -491,8 +504,12 @@ static uint32_t pc_owner_valid(uint32_t owner) {
     return (owner != 0U && (owner & PC_FRAME_ALIGN_MASK) == 0U) ? 1U : 0U;
 }
 
+static uint32_t pc_packed_is_empty(uint64_t packed) {
+    return ((uint32_t)(packed & 0xFFFFFFFFU) == 0U) ? 1U : 0U;
+}
+
 static uint32_t pc_packed_matches_owner(uint64_t packed, uint32_t owner, uint32_t tag) {
-    if (packed == 0U) {
+    if (pc_packed_is_empty(packed) != 0U) {
         return 0U;
     }
     uint32_t cur_owner = (uint32_t)(packed & 0xFFFFFFFFU) & ~PC_TOKEN_STATE_MASK;

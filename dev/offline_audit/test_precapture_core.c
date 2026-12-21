@@ -176,74 +176,101 @@ static void test_tokens_pairs_and_fastoff(void) {
     assert(pc_token_slot_index(PC_HANDLE_BASE_VA, NULL) == PC_STATUS_ERR_ARG);
 
     pc_token_slot_t tok = {0U};
-    /* Arg validation: NULL slot, zero owner, non-4-byte-aligned owner (1, 2, 3). */
-    assert(pc_token_is_owned(NULL, 0x1000U, 0x55U) == 0U);
-    assert(pc_token_is_owned(&tok, 0U, 0x55U) == 0U);
-    assert(pc_token_is_owned(&tok, 0x1002U, 0x55U) == 0U);
-    assert(pc_token_is_owned(&tok, 0x1000U, 0x55U) == 0U);
-    assert(pc_token_reserve(NULL, 0x1000U, 0x55U) == PC_TOKEN_ERR_ARG);
-    assert(pc_token_reserve(&tok, 0U, 0x55U) == PC_TOKEN_ERR_ARG);
-    assert(pc_token_reserve(&tok, 0x1001U, 0x55U) == PC_TOKEN_ERR_ARG);
-    assert(pc_token_reserve(&tok, 0x1002U, 0x55U) == PC_TOKEN_ERR_ARG);
-    assert(pc_token_reserve(&tok, 0x1003U, 0x55U) == PC_TOKEN_ERR_ARG);
+    uint32_t alloc_seq = 0U;
+    assert(pc_token_load(NULL) == 0U);
+    assert(pc_token_load(&tok) == 0U);
+
+    /* Arg validation: NULL slot/in, zero owner, non-4-byte-aligned owner (1, 2, 3). */
+    pc_vdf_input_t bad_in = {0U, 0x1000U, 0x55U, 1U, 1U};
+    assert(pc_vdf_step_stage4(NULL, &bad_in) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage4(&tok, NULL) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage6(NULL, &bad_in) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage6(&tok, NULL) == PC_VDF_ACT_NATIVE);
+    bad_in.owner = 0U;
+    assert(pc_vdf_step_stage4(&tok, &bad_in) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage6(&tok, &bad_in) == PC_VDF_ACT_NATIVE);
+    bad_in.owner = 0x1002U;
+    assert(pc_vdf_step_stage4(&tok, &bad_in) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage6(&tok, &bad_in) == PC_VDF_ACT_NATIVE);
     assert(pc_token_commit(NULL, 0x1000U, 0x55U) == PC_COMMIT_ERR_ARG);
     assert(pc_token_commit(&tok, 0U, 0x55U) == PC_COMMIT_ERR_ARG);
     assert(pc_token_commit(&tok, 0x1002U, 0x55U) == PC_COMMIT_ERR_ARG);
-    assert(pc_token_claim(&tok, 0U, 0x55U, 1U) == PC_CLAIM_NONE);
-    assert(pc_token_claim(&tok, 0x1002U, 0x55U, 1U) == PC_CLAIM_NONE);
-    assert(pc_token_claim(NULL, 0x1000U, 0x55U, 1U) == PC_CLAIM_NONE);
-    /* Ordinary non-precache frame (claim_empty=0) leaves EMPTY untouched. */
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 0U) == PC_CLAIM_NONE && tok.packed == 0U);
-    /* Precache frame at Stage 6 before Stage 4 reserves claims EMPTY -> CONSUMED. */
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_NATIVE_OWNED);
-    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_ALREADY_OWNED);
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_ALREADY_DONE);
-    pc_token_clear(&tok);
 
-    /* Normal 5-state lifecycle: EMPTY -> RESERVED -> READY -> CONSUMED -> clear. */
-    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_RESERVED);
-    assert(pc_token_is_owned(&tok, 0x1000U, 0x55U) == 1U);
-    assert(pc_token_is_owned(&tok, 0x2000U, 0x55U) == 0U);
-    /* Duplicate stage 4 while RESERVED reports ALREADY_OWNED. */
-    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_ALREADY_OWNED);
-    /* Different owner sees CONFLICT and does not overwrite. */
-    assert(pc_token_reserve(&tok, 0x2000U, 0x66U) == PC_TOKEN_CONFLICT);
-    /* Wrong owner cannot commit. */
+    /* Ordinary non-precache frame (is_type2=0) leaves EMPTY@epoch untouched. */
+    uint64_t ep0 = pc_token_load(&tok);
+    pc_vdf_input_t ord = {ep0, 0x1000U, 0x55U, 0U, 0U};
+    assert(pc_vdf_step_stage4(&tok, &ord) == PC_VDF_ACT_NATIVE && tok.packed == ep0);
+    assert(pc_vdf_step_stage6(&tok, &ord) == PC_VDF_ACT_NATIVE && tok.packed == ep0);
+
+    /* Stage 6 claims EMPTY@ep0 -> CONSUMED for type-2 precache frame, blocking late Stage 4. */
+    pc_vdf_input_t s6_a = {ep0, 0x1000U, 0x55U, 1U, 0U};
+    pc_vdf_input_t s4_a = {ep0, 0x1000U, 0x55U, 1U, 1U};
+    pc_vdf_input_t s4_a_fb = {ep0, 0x1000U, 0x55U, 1U, 0U};
+    assert(pc_vdf_step_stage6(&tok, &s6_a) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage4(&tok, &s4_a) == PC_VDF_ACT_SKIP);
+    assert(pc_vdf_step_stage4(&tok, &s4_a_fb) == PC_VDF_ACT_SKIP);
+    assert(pc_vdf_step_stage6(&tok, &s6_a) == PC_VDF_ACT_SKIP);
+
+    /* Epoch-tagged clear prevents ABA: stale snapshot ep0 cannot reserve EMPTY@ep1. */
+    pc_token_clear(&tok, &alloc_seq);
+    uint64_t ep1 = pc_token_load(&tok);
+    assert(ep1 != ep0 && (uint32_t)(ep1 & 0xFFFFFFFFU) == 0U && alloc_seq == 1U);
+    assert(pc_vdf_step_stage4(&tok, &s4_a) == PC_VDF_ACT_SKIP);
+    assert(pc_vdf_step_stage6(&tok, &s6_a) == PC_VDF_ACT_SKIP);
+    assert(pc_token_load(&tok) == ep1);
+
+    /* Normal 5-state lifecycle at ep1: EMPTY@ep1 -> RESERVED -> READY -> CONSUMED -> clear. */
+    pc_vdf_input_t s4_ok = {ep1, 0x1000U, 0x55U, 1U, 1U};
+    assert(pc_vdf_step_stage4(&tok, &s4_ok) == PC_VDF_ACT_EARLY_FINISH);
+    /* Duplicate Stage 4 while RESERVED skips. */
+    assert(pc_vdf_step_stage4(&tok, &s4_ok) == PC_VDF_ACT_SKIP);
+    /* Different owner sees existing active token (snap=active -> NATIVE, snap=empty -> SKIP). */
+    pc_vdf_input_t other_active = {pc_token_load(&tok), 0x2000U, 0x66U, 1U, 1U};
+    pc_vdf_input_t other_stale = {ep1, 0x2000U, 0x66U, 1U, 1U};
+    assert(pc_vdf_step_stage4(&tok, &other_active) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage4(&tok, &other_stale) == PC_VDF_ACT_SKIP);
     assert(pc_token_commit(&tok, 0x2000U, 0x66U) == PC_COMMIT_INVALIDATED);
     /* Owner commits RESERVED -> READY after VDF finish. */
     assert(pc_token_commit(&tok, 0x1000U, 0x55U) == PC_COMMIT_READY);
-    assert(pc_token_is_owned(&tok, 0x1000U, 0x55U) == 1U);
-    /* Duplicate stage 4 after commit still reports ALREADY_OWNED. */
-    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_ALREADY_OWNED);
-    /* Different owner still sees CONFLICT / NONE. */
-    assert(pc_token_reserve(&tok, 0x2000U, 0x66U) == PC_TOKEN_CONFLICT);
-    assert(pc_token_claim(&tok, 0x2000U, 0x66U, 1U) == PC_CLAIM_NONE);
-    /* Stage 6 claims READY -> CONSUMED exactly once; duplicate stage 6 gets ALREADY_DONE. */
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_RUN_JOB);
-    assert(pc_token_is_owned(&tok, 0x1000U, 0x55U) == 1U);
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 1U) == PC_CLAIM_ALREADY_DONE);
-    /* Different frame at stage 6 on CONSUMED slot gets NONE (not mis-attributed). */
-    assert(pc_token_claim(&tok, 0x2000U, 0x66U, 1U) == PC_CLAIM_NONE);
-    /* Handle reallocation clears CONSUMED -> EMPTY. */
-    pc_token_clear(&tok);
-    assert(pc_token_claim(&tok, 0x1000U, 0x55U, 0U) == PC_CLAIM_NONE);
+    assert(pc_vdf_step_stage4(&tok, &s4_ok) == PC_VDF_ACT_SKIP);
+    /* Stage 6 claims READY -> CONSUMED -> RUN_JOB; duplicate Stage 6 skips. */
+    pc_vdf_input_t s6_ok = {pc_token_load(&tok), 0x1000U, 0x55U, 1U, 0U};
+    assert(pc_vdf_step_stage6(&tok, &s6_ok) == PC_VDF_ACT_RUN_JOB);
+    assert(pc_vdf_step_stage6(&tok, &s6_ok) == PC_VDF_ACT_SKIP);
+    /* Different owner at Stage 6 on CONSUMED slot does not mis-claim. */
+    pc_vdf_input_t s6_other = {pc_token_load(&tok), 0x2000U, 0x66U, 1U, 0U};
+    assert(pc_vdf_step_stage6(&tok, &s6_other) == PC_VDF_ACT_NATIVE);
 
-    /* Concurrent Stage 6 during RESERVED: RESERVED -> HANDOFF -> commit runs job. */
-    assert(pc_token_reserve(&tok, 0x4000U, 0x88U) == PC_TOKEN_RESERVED);
-    assert(pc_token_claim(&tok, 0x4000U, 0x88U, 1U) == PC_CLAIM_HANDED_OFF);
-    /* Duplicate stage 6 while HANDOFF reports ALREADY_DONE. */
-    assert(pc_token_claim(&tok, 0x4000U, 0x88U, 1U) == PC_CLAIM_ALREADY_DONE);
-    /* Stage 4 commit sees HANDOFF -> transitions to CONSUMED and returns RUN_JOB. */
+    /* Stage 4 fallback (early_ok=0) on fresh EMPTY@ep2 claims CONSUMED and runs native once. */
+    pc_token_clear(&tok, &alloc_seq);
+    uint64_t ep2 = pc_token_load(&tok);
+    pc_vdf_input_t s4_fb = {ep2, 0x1000U, 0x55U, 1U, 0U};
+    pc_vdf_input_t s6_fb = {ep2, 0x1000U, 0x55U, 1U, 0U};
+    assert(pc_vdf_step_stage4(&tok, &s4_fb) == PC_VDF_ACT_NATIVE);
+    assert(pc_vdf_step_stage6(&tok, &s6_fb) == PC_VDF_ACT_SKIP);
+
+    /* Concurrent Stage 6 during RESERVED: RESERVED -> HANDOFF -> commit returns RUN_JOB. */
+    pc_token_clear(&tok, &alloc_seq);
+    uint64_t ep3 = pc_token_load(&tok);
+    pc_vdf_input_t s4_h = {ep3, 0x4000U, 0x88U, 1U, 1U};
+    pc_vdf_input_t s6_h = {ep3, 0x4000U, 0x88U, 1U, 0U};
+    assert(pc_vdf_step_stage4(&tok, &s4_h) == PC_VDF_ACT_EARLY_FINISH);
+    assert(pc_vdf_step_stage6(&tok, &s6_h) == PC_VDF_ACT_SKIP);
+    assert(pc_vdf_step_stage6(&tok, &s6_h) == PC_VDF_ACT_SKIP);
     assert(pc_token_commit(&tok, 0x4000U, 0x88U) == PC_COMMIT_RUN_JOB);
-    assert(pc_token_claim(&tok, 0x4000U, 0x88U, 1U) == PC_CLAIM_ALREADY_DONE);
-    pc_token_clear(&tok);
+    assert(pc_vdf_step_stage6(&tok, &s6_h) == PC_VDF_ACT_SKIP);
 
-    /* Clear during RESERVED prevents stale commit resurrection (PC_COMMIT_INVALIDATED). */
-    assert(pc_token_reserve(&tok, 0x3000U, 0x77U) == PC_TOKEN_RESERVED);
-    pc_token_clear(&tok);
-    pc_token_clear(NULL);
+    /* Clear during RESERVED prevents stale commit resurrection (PC_COMMIT_INVALIDATED) & wrap. */
+    alloc_seq = UINT32_MAX;
+    pc_token_clear(&tok, &alloc_seq);
+    assert(alloc_seq == 1U); /* wrapped past 0 -> 1 */
+    uint64_t ep4 = pc_token_load(&tok);
+    pc_vdf_input_t s4_c = {ep4, 0x3000U, 0x77U, 1U, 1U};
+    assert(pc_vdf_step_stage4(&tok, &s4_c) == PC_VDF_ACT_EARLY_FINISH);
+    pc_token_clear(&tok, &alloc_seq);
+    pc_token_clear(NULL, &alloc_seq);
+    pc_token_clear(&tok, NULL);
     assert(pc_token_commit(&tok, 0x3000U, 0x77U) == PC_COMMIT_INVALIDATED);
-    assert(pc_token_claim(&tok, 0x3000U, 0x77U, 0U) == PC_CLAIM_NONE);
 
     pc_pair_state_t pair;
     memset(&pair, 0, sizeof pair);

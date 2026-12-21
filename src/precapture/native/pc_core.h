@@ -65,19 +65,15 @@ uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta);
 /* Convert native CP handle VA to 0..499 pool index without libcalls. */
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index);
 
-/* 5-state atomic VDF lifecycle operations for the 500-slot token table:
- * - pc_token_is_owned: check if slot already tracks (owner, tag) in any non-empty state.
- * - pc_token_reserve: EMPTY -> RESERVED before VDF finish (rejects conflict/dup).
- * - pc_token_commit: RESERVED -> READY, or HANDOFF -> CONSUMED (caller runs job).
- * - pc_token_claim: READY -> CONSUMED (run job), RESERVED -> HANDOFF (delegate to stage 4),
- *   HANDOFF/CONSUMED -> ALREADY_DONE (skip dup VDF/job), EMPTY with claim_empty!=0 ->
- *   CONSUMED (NATIVE_OWNED: native finish+job once, blocks late stage 4), else NONE. */
-uint32_t pc_token_is_owned(const pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
-pc_token_reserve_t pc_token_reserve(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
+/* Unified epoch-tagged 5-state VDF lifecycle API for the 500-slot token table.
+ * All type-2 precache paths (early finish, fallback native finish, stage 6)
+ * acquire completion ownership through pc_vdf_step_stage4 / pc_vdf_step_stage6
+ * fenced by the snapshot taken via pc_token_load() before reading handle->frame. */
+uint64_t pc_token_load(const pc_token_slot_t *slot);
+pc_vdf_action_t pc_vdf_step_stage4(pc_token_slot_t *slot, const pc_vdf_input_t *in);
+pc_vdf_action_t pc_vdf_step_stage6(pc_token_slot_t *slot, const pc_vdf_input_t *in);
 pc_token_commit_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
-pc_token_claim_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner,
-                                uint32_t tag, uint32_t claim_empty);
-void pc_token_clear(pc_token_slot_t *slot);
+void pc_token_clear(pc_token_slot_t *slot, uint32_t *alloc_seq);
 
 /* SMP-safe atomic receiver-pair bitmap tracking (slots 0..12). */
 void pc_pair_mark(pc_pair_state_t *pair, uint32_t owner, uint32_t slot, uint8_t g_f1);

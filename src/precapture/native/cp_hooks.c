@@ -119,8 +119,8 @@ static uintptr_t load_valid_frame(uintptr_t handle) {
     return frame;
 }
 
-static void read_frame_meta(uintptr_t handle, uintptr_t frame, pc_frame_meta_t *out) {
-    out->stage = rd_u32(handle + 0x20U);
+static void read_frame_meta(uint32_t stage, uintptr_t frame, pc_frame_meta_t *out) {
+    out->stage = stage;
     out->capture_type = rd_u32(frame + 0x66E8U);
     out->mode_flag = rd_u32(frame + 0x210U);
     out->field_bb4 = rd_u32(frame + 0xBB4U);
@@ -302,66 +302,63 @@ void pc_cp_raw_pressure_impl(uintptr_t owner) {
     }
 }
 
-static uint32_t cp_try_early_vdf(uintptr_t handle) {
-    uint32_t idx = 0U;
-    if (pc_token_slot_index((uint32_t)handle, &idx) != PC_STATUS_OK) {
-        return 0U;
-    }
-    uintptr_t frame = load_valid_frame(handle);
-    if (frame == 0U) {
-        return 0U;
-    }
-    uint32_t tag = rd_u32(frame + 0x208U);
-    pc_token_slot_t *slot = &pc_arena()->tokens[idx];
-    /* Short-circuit duplicate stage 4 before checking gate/state, so a later
-     * gate change cannot route an already-finished frame back to native VDF. */
-    if (pc_token_is_owned(slot, (uint32_t)frame, tag) != 0U) {
+static uint32_t cp_dispatch_vdf_action(pc_vdf_action_t act) {
+    switch (act) {
+    case PC_VDF_ACT_RUN_JOB:
+        return 2U;
+    case PC_VDF_ACT_SKIP:
         return 1U;
+    case PC_VDF_ACT_NATIVE:
+    case PC_VDF_ACT_EARLY_FINISH:
+    default:
+        return 0U;
     }
+}
+
+static uint32_t cp_handle_stage4(pc_token_slot_t *slot, uint64_t snap_packed,
+                                 uintptr_t frame, uint32_t tag, uint32_t stage) {
     pc_frame_meta_t meta = {0};
-    read_frame_meta(handle, frame, &meta);
-    if (pc_is_precache_frame(&meta) == 0U || (rd_u8(CP_VDF_GATE_VA) & 1U) != 0U) {
-        return 0U;
+    read_frame_meta(stage, frame, &meta);
+    uint32_t is_type2 = (meta.capture_type == 2U) ? 1U : 0U;
+    uintptr_t dev = 0U;
+    uintptr_t finish_va = 0U;
+    if (is_type2 != 0U && pc_is_precache_frame(&meta) != 0U &&
+        (rd_u8(CP_VDF_GATE_VA) & 1U) == 0U) {
+        uint32_t vdf_st = rd_u32(CP_VDF_STATE_VA);
+        if (vdf_st >= 3U && vdf_st <= 4U) {
+            dev = (uintptr_t)native_cp_device_state_getter();
+            uintptr_t vtbl = (dev != 0U) ? (uintptr_t)rd_u32(dev) : 0U;
+            finish_va = (vtbl != 0U) ? (uintptr_t)rd_u32(vtbl + 0x1CU) : 0U;
+        }
     }
-    uint32_t vdf_st = rd_u32(CP_VDF_STATE_VA);
-    if (vdf_st < 3U || vdf_st > 4U) {
-        return 0U;
-    }
-    uintptr_t dev = (uintptr_t)native_cp_device_state_getter();
-    uintptr_t vtbl = (dev != 0U) ? (uintptr_t)rd_u32(dev) : 0U;
-    uintptr_t finish_va = (vtbl != 0U) ? (uintptr_t)rd_u32(vtbl + 0x1CU) : 0U;
-    if (finish_va == 0U) {
-        return 0U;
-    }
-    /* Re-verify handle still points to the same frame before reserving slot
-     * so a handle reallocation before reserve cannot plant a stale token. */
-    if ((uintptr_t)rd_u32(handle) != frame) {
-        return 0U;
-    }
-    pc_token_reserve_t res = pc_token_reserve(slot, (uint32_t)frame, tag);
-    if (res == PC_TOKEN_ALREADY_OWNED) {
-        return 1U;
-    }
-    if (res != PC_TOKEN_RESERVED) {
-        return 0U;
+    pc_vdf_input_t in = {
+        .snap_packed = snap_packed,
+        .owner = (uint32_t)frame,
+        .tag = tag,
+        .is_type2 = is_type2,
+        .early_ok = (finish_va != 0U) ? 1U : 0U
+    };
+    pc_vdf_action_t act = pc_vdf_step_stage4(slot, &in);
+    if (act != PC_VDF_ACT_EARLY_FINISH) {
+        return cp_dispatch_vdf_action(act);
     }
     typedef void (*vdf_finish_fn)(void *self);
     ((vdf_finish_fn)finish_va)((void *)dev);
-    switch (pc_token_commit(slot, (uint32_t)frame, tag)) {
-    case PC_COMMIT_RUN_JOB:
-        return 2U;
-    case PC_COMMIT_READY:
-    case PC_COMMIT_INVALIDATED:
-    default:
-        /* For INVALIDATED (e.g. concurrent handle reallocation while finish ran),
-         * do not resurrect the token or fall back to native 0x00B15EA4 (double VDF). */
-        return 1U;
-    }
+    return (pc_token_commit(slot, (uint32_t)frame, tag) == PC_COMMIT_RUN_JOB) ? 2U : 1U;
 }
 
-static uint32_t cp_handle_stage6(uintptr_t handle) {
+/* Returns 0=original (0x00B15EA5), 1=early skip (return 0), 2=skip VDF and run job. */
+uint32_t pc_cp_capture_done_impl(uintptr_t handle) {
     uint32_t idx = 0U;
     if (pc_token_slot_index((uint32_t)handle, &idx) != PC_STATUS_OK) {
+        return 0U;
+    }
+    pc_token_slot_t *slot = &pc_arena()->tokens[idx];
+    /* Snapshot epoch-tagged slot BEFORE reading handle->stage/frame so any concurrent
+     * cp_pool_allocate_clear() advances epoch and fences our CAS atomically. */
+    uint64_t snap_packed = pc_token_load(slot);
+    uint32_t stage = rd_u32(handle + 0x20U);
+    if (stage != 4U && stage != 6U) {
         return 0U;
     }
     uintptr_t frame = load_valid_frame(handle);
@@ -369,38 +366,24 @@ static uint32_t cp_handle_stage6(uintptr_t handle) {
         return 0U;
     }
     uint32_t tag = rd_u32(frame + 0x208U);
-    /* Only type-2 precache frames claim EMPTY -> CONSUMED to prevent a preempted
-     * stage 4 from running VDF finish a second time; ordinary frames stay untouched. */
-    uint32_t is_type2 = (rd_u32(frame + 0x66E8U) == 2U) ? 1U : 0U;
-    switch (pc_token_claim(&pc_arena()->tokens[idx], (uint32_t)frame, tag, is_type2)) {
-    case PC_CLAIM_RUN_JOB:
-        return 2U;
-    case PC_CLAIM_HANDED_OFF:
-    case PC_CLAIM_ALREADY_DONE:
-        return 1U;
-    case PC_CLAIM_NATIVE_OWNED:
-    case PC_CLAIM_NONE:
-    default:
-        return 0U;
-    }
-}
-
-/* Returns 0=original, 1=early handled (return 0), 2=skip VDF and run job. */
-uint32_t pc_cp_capture_done_impl(uintptr_t handle) {
-    uint32_t stage = rd_u32(handle + 0x20U);
     if (stage == 6U) {
-        return cp_handle_stage6(handle);
+        pc_vdf_input_t in = {
+            .snap_packed = snap_packed,
+            .owner = (uint32_t)frame,
+            .tag = tag,
+            .is_type2 = (rd_u32(frame + 0x66E8U) == 2U) ? 1U : 0U,
+            .early_ok = 0U
+        };
+        return cp_dispatch_vdf_action(pc_vdf_step_stage6(slot, &in));
     }
-    if (stage == 4U) {
-        return cp_try_early_vdf(handle);
-    }
-    return 0U;
+    return cp_handle_stage4(slot, snap_packed, frame, tag, stage);
 }
 
 void pc_cp_pool_alloc_clear_impl(uint32_t pool_va, uint32_t handle_va) {
     uint32_t idx = 0U;
     if (pool_va == CP_HANDLE_POOL_VA && pc_token_slot_index(handle_va, &idx) == PC_STATUS_OK) {
-        pc_token_clear(&pc_arena()->tokens[idx]);
+        pc_arena_state_t *arena = pc_arena();
+        pc_token_clear(&arena->tokens[idx], &arena->token_alloc_seq);
     }
 }
 
@@ -413,7 +396,7 @@ uint32_t pc_cp_lamp_suppress_impl(uintptr_t handle) {
         return 0U;
     }
     pc_frame_meta_t meta = {0};
-    read_frame_meta(handle, frame, &meta);
+    read_frame_meta(rd_u32(handle + 0x20U), frame, &meta);
     return pc_is_precache_frame(&meta);
 }
 

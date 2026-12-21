@@ -806,6 +806,145 @@ def test_cp_vdf_dual_context_preemption_before_and_after_reserve():
     assert struct.unpack('<2I', h.uc.mem_read(slot_3, 8)) == (0, 0)
 
 
+def test_cp_vdf_preempt_after_initial_token_read_and_gate_fallback():
+    """Finding 14: Stage 4 preempted right after initial token read must not bypass CAS into native VDF."""
+    compiled = compile_precapture()
+    h, dev_addr, vdf_calls, job_calls = _setup_vdf_harness(compiled['cp'], install_stock_continuation=True)
+    h.uc.mem_map(h.SCRATCH + 0x10000, 0x10000)
+    stack_s4 = h.STACK + 0xE000
+    stack_s6 = h.STACK + 0x6000
+    frame_a = h.SCRATCH + 0x1000
+    handle_0 = 0x01A31F4C + 50 * 68
+    slot_0 = 0x02880040 + 50 * 8
+    _write_precache_handle(h, handle_0, frame_a, stage=4, tag=0x5050)
+
+    saw_slot_read = [False]
+    paused = [False]
+
+    def on_slot_read(uc, access, addr, size, value, _):
+        if not paused[0]:
+            saw_slot_read[0] = True
+
+    def on_code_pause(uc, addr, size, _):
+        if saw_slot_read[0] and not paused[0]:
+            cpsr = uc.reg_read(UC_ARM_REG_CPSR)
+            it_state = ((cpsr >> 10) & 0x3F) | (((cpsr >> 25) & 0x3) << 6)
+            if it_state == 0:
+                paused[0] = True
+                uc.emu_stop()
+
+    hk_s = h.uc.hook_add(UC_HOOK_MEM_READ, on_slot_read, begin=slot_0, end=slot_0 + 7)
+    hk_c = h.uc.hook_add(UC_HOOK_CODE, on_code_pause)
+    h.uc.reg_write(UC_ARM_REG_R0, handle_0)
+    h.uc.reg_write(UC_ARM_REG_SP, stack_s4)
+    h.uc.reg_write(UC_ARM_REG_LR, h.STOP | 1)
+    h.uc.emu_start(h.veneers['cp_capture_done_token'] | 1, h.STOP, count=10000)
+    h.uc.hook_del(hk_s)
+    h.uc.hook_del(hk_c)
+    assert paused[0]
+    s4_ctx = h.uc.context_save()
+
+    # Preempting Stage 6 sets stage=6 and claims EMPTY -> CONSUMED + runs native finish & job
+    h.uc.mem_write(handle_0 + 0x20, struct.pack('<I', 6))
+    h.uc.reg_write(UC_ARM_REG_R0, handle_0)
+    h.uc.reg_write(UC_ARM_REG_SP, stack_s6)
+    h.uc.reg_write(UC_ARM_REG_LR, h.STOP | 1)
+    h.uc.emu_start(h.veneers['cp_capture_done_token'] | 1, h.STOP, count=10000)
+    assert len(vdf_calls) == 1 and len(job_calls) == 1
+
+    # Resume Stage 4 -> MUST NOT bypass CAS into 0x00B15EA4 (must stay finish=1, job=1)
+    h.uc.context_restore(s4_ctx)
+    pc = h.uc.reg_read(UC_ARM_REG_PC)
+    thumb_bit = 1 if (h.uc.reg_read(UC_ARM_REG_CPSR) & 0x20) else 0
+    h.uc.emu_start(pc | thumb_bit, h.STOP, count=10000)
+    assert (h.uc.reg_read(UC_ARM_REG_PC) & ~1) == h.STOP
+    assert len(vdf_calls) == 1, f'after-owned-read preemption ran VDF {len(vdf_calls)} times'
+    assert len(job_calls) == 1, f'after-owned-read preemption ran job {len(job_calls)} times'
+    assert struct.unpack('<2I', h.uc.mem_read(slot_0, 8)) == (frame_a | 3, 0x5050)
+
+    # Gate-closed fallback on a fresh type-2 frame must also acquire CONSUMED so Stage 6 won't re-run VDF
+    vdf_calls.clear()
+    job_calls.clear()
+    handle_1 = 0x01A31F4C + 52 * 68
+    slot_1 = 0x02880040 + 52 * 8
+    _write_precache_handle(h, handle_1, frame_a, stage=4, tag=0x5252)
+    h.uc.mem_write(0x01A53417, b'\x01')  # close VDF gate -> forces Stage 4 fallback path
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1}) == 0
+    assert len(vdf_calls) == 1 and len(job_calls) == 1
+    assert struct.unpack('<2I', h.uc.mem_read(slot_1, 8)) == (frame_a | 3, 0x5252)
+    h.uc.mem_write(handle_1 + 0x20, struct.pack('<I', 6))
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1}) == 0
+    assert len(vdf_calls) == 1 and len(job_calls) == 1
+
+
+def test_cp_vdf_handle_reallocation_before_cas_never_pollutes_new_frame():
+    """Finding 15: Handle reallocation right before token CAS must not plant old A into B's slot."""
+    compiled = compile_precapture()
+    h, dev_addr, vdf_calls, job_calls = _setup_vdf_harness(compiled['cp'], install_stock_continuation=True)
+    h.uc.mem_map(h.SCRATCH + 0x10000, 0x10000)
+    stack_s4 = h.STACK + 0xE000
+    stack_alloc = h.STACK + 0x6000
+    frame_a = h.SCRATCH + 0x1000
+    frame_b = h.SCRATCH + 0x8000
+    handle_va = 0x01A31F4C + 51 * 68
+    slot_va = 0x02880040 + 51 * 8
+    vtbl_slot_va = 0x00D28098 + 0x1C
+
+    _write_precache_handle(h, handle_va, frame_a, stage=4, tag=0x13)
+    saw_vtbl = [False]
+    paused = [False]
+
+    def on_vtbl_read(uc, access, addr, size, value, _):
+        if addr == vtbl_slot_va:
+            saw_vtbl[0] = True
+
+    def on_code_pause(uc, addr, size, _):
+        if saw_vtbl[0] and not paused[0]:
+            cpsr = uc.reg_read(UC_ARM_REG_CPSR)
+            it_state = ((cpsr >> 10) & 0x3F) | (((cpsr >> 25) & 0x3) << 6)
+            if it_state == 0:
+                paused[0] = True
+                uc.emu_stop()
+
+    hk_v = h.uc.hook_add(UC_HOOK_MEM_READ, on_vtbl_read, begin=vtbl_slot_va, end=vtbl_slot_va + 3)
+    hk_c = h.uc.hook_add(UC_HOOK_CODE, on_code_pause)
+    h.uc.reg_write(UC_ARM_REG_R0, handle_va)
+    h.uc.reg_write(UC_ARM_REG_SP, stack_s4)
+    h.uc.reg_write(UC_ARM_REG_LR, h.STOP | 1)
+    h.uc.emu_start(h.veneers['cp_capture_done_token'] | 1, h.STOP, count=10000)
+    h.uc.hook_del(hk_v)
+    h.uc.hook_del(hk_c)
+    assert paused[0]
+    s4_ctx = h.uc.context_save()
+
+    # Reallocate handle A -> B via real cp_pool_allocate_clear while Stage 4(A) is paused right before CAS
+    h.uc.reg_write(UC_ARM_REG_R6, 0x01A31F40)
+    h.uc.reg_write(UC_ARM_REG_R5, handle_va)
+    h.uc.reg_write(UC_ARM_REG_SP, stack_alloc)
+    h.uc.reg_write(UC_ARM_REG_LR, h.STOP | 1)
+    h.uc.emu_start(h.veneers['cp_pool_allocate_clear'] | 1, h.native_addrs['pool_alloc_resume'], count=10000)
+    assert (h.uc.reg_read(UC_ARM_REG_PC) & ~1) == h.native_addrs['pool_alloc_resume']
+    _write_precache_handle(h, handle_va, frame_b, stage=4, tag=0x14)
+
+    # Resume stale Stage 4(A): must NOT run VDF, must NOT publish B's job, must NOT pollute B's slot
+    h.uc.context_restore(s4_ctx)
+    pc = h.uc.reg_read(UC_ARM_REG_PC)
+    thumb_bit = 1 if (h.uc.reg_read(UC_ARM_REG_CPSR) & 0x20) else 0
+    h.uc.emu_start(pc | thumb_bit, h.STOP, count=10000)
+    assert (h.uc.reg_read(UC_ARM_REG_PC) & ~1) == h.STOP
+    assert vdf_calls == [], f'Stale Stage 4(A) ran VDF after reallocation: {vdf_calls}'
+    assert job_calls == [], f'Stale Stage 4(A) published job on recycled handle B: {job_calls}'
+    slot_low, slot_high = struct.unpack('<2I', h.uc.mem_read(slot_va, 8))
+    assert slot_low == 0, f'Stale Stage 4(A) polluted Frame B slot: ({hex(slot_low)}, {hex(slot_high)})'
+
+    # Frame B's own Stage 4 -> Stage 6 lifecycle must work cleanly afterward
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va}) == 0
+    assert vdf_calls == [dev_addr] and job_calls == []
+    h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 6))
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va}) == 0
+    assert vdf_calls == [dev_addr] and job_calls == [handle_va]
+
+
 def test_cp_frame_null_and_alignment_guards_before_dereference():
     """Finding 8 & 12: Patch code must never dereference null or non-4-byte-aligned frame pointers."""
     compiled = compile_precapture()

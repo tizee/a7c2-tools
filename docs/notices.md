@@ -1,8 +1,8 @@
 # 来源与许可
 
-[返回首页](../../README.zh-CN.md) · [English](../en/notices.md)
+[返回首页](../README.md) · [开发说明](development.md)
 
-本发行版由 QAQLeonard 持有或有权许可的项目原创代码采用标准 [PolyForm Noncommercial License 1.0.0](../../LICENSE)。禁止一切商用牟利行为。许可证全文使用公开原文，不附加自拟条款。本项目是独立研究，与 Sony、Fujifilm、Ricoh、Adobe 无隶属关系；风格名称不代表官方认可或颜色完全一致。
+本发行版由 QAQLeonard 持有或有权许可的项目原创代码采用标准 [PolyForm Noncommercial License 1.0.0](../LICENSE)。禁止一切商用牟利行为。许可证全文使用公开原文，不附加自拟条款。本项目是独立研究，与 Sony、Fujifilm、Ricoh、Adobe 无隶属关系；风格名称不代表官方认可或颜色完全一致。
 
 ## DCP 与配对外观
 
@@ -15,18 +15,18 @@
 - 这些 DCP 是 **Sony ILCE-7CM2 的 RAW 显影配置文件**，不是固件。想在 Lightroom 里手动使用时，Windows 可把 DCP 放到 `%APPDATA%\Adobe\CameraRaw\CameraProfiles`，然后重启 Lightroom／Camera Raw。
 
 许可：
-- **富士风格**：作者授权本项目使用，适用 [MIT 许可](../licenses/project-legacy-MIT.txt)。
-- **理光风格**：作者授权本项目使用，适用 [MIT 许可](../licenses/project-legacy-MIT.txt)。
-- **FL2／FL3 DCP**：Lightroom 中与机内 FL2、FL3 对应的两个 DCP，作者授权本项目使用，适用 [MIT 许可](../licenses/project-legacy-MIT.txt)，随 3.0 Release 一起提供。
-- 全部 DCP 及由其生成的外观数据都已获得作者授权，继续适用原 MIT 许可，不附加本次 PolyForm 非商用许可条件。原始元数据记录在[清单](../profiles/manifest.json)中。
+- **富士风格**：作者授权本项目使用，适用 [MIT 许可](licenses/project-legacy-MIT.txt)。
+- **理光风格**：作者授权本项目使用，适用 [MIT 许可](licenses/project-legacy-MIT.txt)。
+- **FL2／FL3 DCP**：Lightroom 中与机内 FL2、FL3 对应的两个 DCP，作者授权本项目使用，适用 [MIT 许可](licenses/project-legacy-MIT.txt)，随 3.0 Release 一起提供。
+- 全部 DCP 及由其生成的外观数据都已获得作者授权，继续适用原 MIT 许可，不附加本次 PolyForm 非商用许可条件。原始元数据记录在[清单](profiles/manifest.json)中。
 
 ## 代码与研究来源
 
 - [Hearts-Ace/sony-r5-colorlab](https://github.com/Hearts-Ace/sony-r5-colorlab)，提交`06c35577255eddef641c695d179b0e6f699ffe62`：Hybrid数值拟合流程，使用C2自身探针适配；原MIT许可保留于`src/looks/looktool/r5fit/LICENSE-R5.txt`，不安装R5响应系数或R5固件载荷。
 
-- [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE)，固定提交 `a82f5baaa8e9c3d9f28f94699e860fb2e48cc8e0`：服务／USB 的 Python 源码位于 `src/fl23/vendor/pmca`；保留[原 MIT 文本](../../src/fl23/licenses/Sony-PMCA-RE-MIT.txt)。
+- [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE)，固定提交 `a82f5baaa8e9c3d9f28f94699e860fb2e48cc8e0`：服务／USB 的 Python 源码位于 `src/fl23/vendor/pmca`；保留[原 MIT 文本](../src/fl23/licenses/Sony-PMCA-RE-MIT.txt)。
 - [fwtool](https://github.com/ma1co/fwtool.py)：用于解析可选的原厂 DAT，位于 `src/desktopapp/vendor/fwtool`；许可见 `src/desktopapp/vendor/fwtool-LICENSE.txt`。
-- [MDHan/a7c2-fl23-macos](https://github.com/MDHan/a7c2-fl23-macos)，提交 `1491f734df07f02fb77da6ea7062828bce0e30e7`：参考了 macOS 上识别相机存储卷并接管 USB 的顺序；MIT 声明保留在 [docs/licenses](../licenses/a7c2-fl23-macos-MIT.txt)。
+- [MDHan/a7c2-fl23-macos](https://github.com/MDHan/a7c2-fl23-macos)，提交 `1491f734df07f02fb77da6ea7062828bce0e30e7`：参考了 macOS 上识别相机存储卷并接管 USB 的顺序；MIT 声明保留在 [docs/licenses](licenses/a7c2-fl23-macos-MIT.txt)。
 - [A7CR FL2／FL3 研究](https://github.com/lzh2016zzz/a7cr-fl23-research/tree/43ba74441c8f10459ade41e84a379ad8005e6ef4)：参考了参数、标签和 WBI 方法。A7C II 的偏移是另行定位的，没有直接刷入 A7CR 偏移。
 - [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware)：A7R V 的 FL2／FL3 固件适配与 RAW 色彩研究，是移植 FL2／FL3 色彩数据的参考。
 - [A7C II 服务模式研究](https://github.com/YuuLuo/a7c2-service-preload/tree/1619f938663a36d41e72302a8cfee89a0f6acd1a)，文档为 CC BY-SA 4.0。本工具使用原生 `libJit.so` 加载入口，不使用预载配置或会改时钟的 DEBUG 命令。
@@ -73,7 +73,7 @@ Sony A7C II 2.01、Alpha 1 II 4.00 和 A7 IV 6.02 固件被用作分析来源，
 
 ### 许可文件与责任范围
 
-本发行版的项目原创代码采用标准 [PolyForm Noncommercial License 1.0.0](../../LICENSE)。公开原文见[PolyForm 官方网站](https://polyformproject.org/licenses/noncommercial/1.0.0)。本项目仅对 QAQLeonard 持有或有权许可的原创代码授予该许可；其他贡献者的独立贡献、第三方组件、DCP／外观素材与固件资料保留原有许可及权利。旧版已授予的许可不追溯撤销，旧文本见[旧版 MIT](../licenses/project-legacy-MIT.txt)。本声明不排除法律禁止免除的责任。
+本发行版的项目原创代码采用标准 [PolyForm Noncommercial License 1.0.0](../LICENSE)。公开原文见[PolyForm 官方网站](https://polyformproject.org/licenses/noncommercial/1.0.0)。本项目仅对 QAQLeonard 持有或有权许可的原创代码授予该许可；其他贡献者的独立贡献、第三方组件、DCP／外观素材与固件资料保留原有许可及权利。旧版已授予的许可不追溯撤销，旧文本见[旧版 MIT](licenses/project-legacy-MIT.txt)。本声明不排除法律禁止免除的责任。
 
 Required Notice: Copyright (c) 2026 QAQLeonard, for original project-authored code.
 

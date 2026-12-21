@@ -1,6 +1,6 @@
 # 预拍摄（Pre-Capture）架构与实现技术文档
 
-[开发说明](development.md) · [硬件架构参考](hardware-architecture.md) · [English](../en/precapture.md)
+[首页](../../README.md) · [开发说明](../development.md) · [硬件架构参考](hardware.md)
 
 本文档记录 Sony A7C II（ILCE-7CM2，固件 2.01）在本仓库中预拍摄功能的系统设计、内存布局、状态机契约、构建链与离线验证方法，供后续功能维护与审查使用。
 

@@ -29,7 +29,7 @@ SUMMARY=(
 
 
 def terms_text():
-    text=(ROOT/'docs/zh-CN/notices.md').read_text(encoding='utf-8')
+    text=(ROOT/'docs/notices.md').read_text(encoding='utf-8')
     return text[text.index(HEADING):]
 
 
@@ -40,7 +40,7 @@ class TermsDialog(W.QDialog):
         self.resize(760,680);self.setStyleSheet(STYLE)
         layout=W.QVBoxLayout(self)
         self.body=W.QTextBrowser()
-        self.body.document().setBaseUrl(QtCore.QUrl.fromLocalFile(str(ROOT/'docs/zh-CN/notices.md')))
+        self.body.document().setBaseUrl(QtCore.QUrl.fromLocalFile(str(ROOT/'docs/notices.md')))
         # Qt's CommonMark parser needs boundaries around CJK bold spans.
         self.body.setMarkdown(re.sub(r'\*\*(.+?)\*\*',r' **\1** ',terms_text()))
         self.body.setOpenExternalLinks(True)

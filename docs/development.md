@@ -120,9 +120,9 @@ USB 只写版本资料，不再通过旧恢复计划改写 AP／CP，也不从�
 沿用当前工具签名。直接刷索尼原签名包另需恢复原厂授信；降版本号不能代替授信恢复。
 此修复仅做离线事务和实际 EXE 按钮派发检查，未操作相机或验收完整卡刷恢复。
 
-[首页](../../README.zh-CN.md) · [English](../en/development.md) · [预拍摄技术文档](precapture.md) · [硬件架构参考](hardware-architecture.md)
+[首页](../README.md) · [预拍摄技术文档](architecture/precapture.md) · [硬件架构参考](architecture/hardware.md)
 
-这一篇是给维护者和 AI 的唯一总览。先读 [AGENTS.md](../../AGENTS.md)：那里是不能违反的规则。本页讲代码怎么组织、怎么协作；细节请直接看本页指向的代码。
+这一篇是给维护者和 AI 的唯一总览。先读 [AGENTS.md](../AGENTS.md)：那里是不能违反的规则。本页讲代码怎么组织、怎么协作；细节请直接看本页指向的代码。
 
 ## 当前状态与共享知识
 
@@ -618,11 +618,11 @@ CI：`.github/workflows/desktop-preview.yml` 在原生 Windows 和 `macos-15` ru
 
 | 文件 | 读者 |
 | --- | --- |
-| `README.md`／`README.zh-CN.md` | 用户：下载、操作指南、常见问题 |
+| `README.md` | 用户与维护者：项目总览、Fork 差异、快速启动 |
 | `docs/*/lut-formats.md` | 用户：支持的 LUT／DCP 输入 |
 | `docs/*/changelog.md` | 所有人：版本历史和测试记录 |
 | `docs/*/notices.md` | 所有人：来源与许可 |
-| `docs/*/development.md` | 维护者和 AI：本页 |
+| `docs/development.md`、`docs/architecture/` | 维护者和 AI：开发总览、硬件架构与预拍摄设计文档 |
 | `AGENTS.md` | AI：不能违反的规则 |
 
 每篇英文文档在同一路径下都有对应的简体中文版，两者保持同步。不要再新增按功能拆分的说明或研究笔记：直接读代码，把决策记在更新日志或提交说明里。历史文档保留在 git 历史中。

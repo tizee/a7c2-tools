@@ -1,138 +1,49 @@
 # Repository rules for AI agents
 
-Read [docs/en/development.md](docs/en/development.md) for how the code fits together,
-then read the code itself. These rules override anything else in the repository;
-the user's explicit instructions override these rules.
+本仓库是 `tizee/a7c2-tools`（基于 `QAQLeonard/a7c2-tools@7d99d5e` 独立维护的 Sony A7C II / ILCE-7CM2 固件 2.01 研究与桌面工具 fork）。开始任何修改前，先读 [docs/development.md](docs/development.md) 与 [docs/architecture/hardware.md](docs/architecture/hardware.md)，再读对应源码与当前 `git status` / `HEAD`。本文件约束优先于仓库内其他说明；用户明确指令优先于本文件。
 
-No Claude or additional agents without explicit user authorization.
+未经用户明确授权，禁止自行启动额外子代理。
 
-## Shared project knowledge and existing chats
+## 工程环境与验证基线
 
-- Before starting or resuming work, after context compaction, and before changing
-  an existing feature, re-read the current-state section of the development guide
-  and inspect the actual branch, HEAD and working-tree changes. Do not rely only
-  on a previous chat summary or a version label shared by different builds.
-- In the owner's multi-checkout workspace, also read the local shared knowledge
-  index at `../../knowledge/INDEX.md` when present (relative to this checkout).
-  Search its `entries/` for the current topic. This is local context, not a
-  publication asset or authority to access a device.
-- Each chat may and should extend that knowledge base under its template:
-  use a separate dated entry for its task, cite source/transaction/test evidence,
-  distinguish implementation, package, commit/push and physical acceptance, and
-  record failures and next steps before finishing. Re-read before updating;
-  preserve other chats' changes and superseded evidence.
-- Keep reusable public decisions in the existing bilingual development guide
-  and changelog. Never copy the private workspace index or its local paths into
-  the public repository or packages. Existing chats need an explicit context
-  refresh; do not claim that editing an instruction file updates their context.
-- Voice-audio cleanup and its disable/menu guards already exist. Read the guide
-  before proposing their implementation or restoration; a cleanup policy in
-  source is not evidence that a particular body has completed deletion.
+- **Python 环境**：使用 `uv` + `pyproject.toml` / `uv.lock`（Python 3.11），通过 `./setup.sh check` 做只读环境体检，`./setup.sh` 准备 `.venv`、macOS `debugfs`/`e2fsck`/`libkeystone.dylib` 及外部资产。
+- **Zig 工具链**：`src/precapture/build_native.py` 仅将 `zig cc` 作为跨平台 freestanding 编译器使用，**不得硬编码或锁定特定 Zig 版本号**；入口符号一律从链接生成的 ELF `.symtab` 动态解析。
+- **核心离线校验命令**（改完代码后按改动范围执行，严禁跳过）：
+  - 桌面与离线单测：`PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest dev/desktop/test_firmware_features.py dev/desktop/test_fixed_bank_gamma.py dev/desktop/test_precapture_native.py dev/desktop/test_precapture_integration.py dev/offline_audit -q`
+  - 原生 C 审计（ASan/UBSan + 覆盖率 + AArch64 语法）：`bash dev/offline_audit/check_native.sh`
+  - 形式化状态机（`Recovery.tla`、`TrustWrite.tla`、`Precapture.tla`）：`warpspec check dev/offline_audit/<Model>.tla dev/offline_audit/<Model>.cfg`
+  - 文档链接与隐私审计：`.venv/bin/python dev/release/check_publication.py`
 
-## Branches and releases
+## 架构与原生代码规范
 
-- The owner approved merging the Recovery/slot-restoration fixes and the
-  service-first USB fix into `main` on October 20, 2026, and updating the existing
-  v2.2-preview.1 commit/release. Develop future changes on feature branches;
-  further release rewrites need authorization.
-- The current development version is 3.11, explicitly requested for the custom-look fix on November 24, 2026. Windows bundles only the six defaults; the complete 41-pair cloud pack is separate. Do not increment the version for packaging or branding changes. Version 3.0 introduced the desktop app (`desktop.py`). On October 23 the owner accepted
-  the cp-restore.6 test build and authorized integration into `main` and release
-  packaging. Record physical test coverage separately from offline/CI checks.
+- **单字节归属防冲突**：所有固件功能改动必须经过 `src/desktopapp/firmwarefeatures.py` 的 `Composition` 校验，确保跨功能零意外字节重叠，并提供可验证的精确逆向（exact inverse）。
+- **共享 `A7_FIXED` 底座**：新增 CP 侧代码与状态必须通过 `src/looks/looktool/fixedarena.py` 在 `A7_FIXED`（RX `0x02700000+`、RW/XN `0x02880000+`）和低址跳板窗（`0x00C2FD00..0x00C2FEE0`）统一分配；不得扩展 CP `.data` 段头或侵入 `0x01208B80..0x01209B44`。
+- **WBI 单字节失效**：所有 AP 改动只写入 `nflasha15` 的 `appFw.so`，由 `src/desktopapp/firmwarewbi.py` 将 `nflasha5` 第 3 字节 `WBI2 -> WBI3` 失效；禁止另行修补 `nflasha5` 休眠副本。
+- **C/ASM 工程红线**：新写机内或跨核逻辑优先采用无 libc 的 freestanding C11 核心 + 极薄 `.S` 适配桩；必须携带固定宽度类型、单位化常量、`_Static_assert` ABI 断言、显式 SMP 原子/屏障、边界一次性校验，并在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -Wstrict-prototypes` 与 ASan+UBSan 下零警告通过。
+- **构建输出事务安全**：本地固件生成在同文件系统独立暂存目录（`.a7c2-build-*`）完成，全部签名与记录落盘后再原子替换 `BODYDATA.DAT`；失败时保留现场且不破坏已有产物。
+- **功能并发门控**：预拍摄（电子快门）与电子快门自定义声音在完成实机并发验收前保持 Fail-Fast 互斥（允许单独保留机械快门自定义声音）。
 
-## Desktop direct operations
+## 相机安全红线
 
-- Owner exception (October 21): `desktop.py` uses `looktool.direct` for FL23
-  enable/menu removal, A7Look import, selected-slot ST defaults and factory-function
-  reset without mandatory complete body backups. Keep transaction evidence and
-  exact byte readback. Do not reintroduce backup directories or old-recipe
-  requirements into these GUI actions; ST reset does not recover former recipes.
-- Historical backup restoration and the existing CLI behavior remain separate,
-  optional paths with their own contracts.
-- Factory recovery sources come from the user's official 2.01 firmware or a
-  usable same-body original backup. Ship only the region layout/digests, not
-  original recovery bytes. New one-click installs always include voice cleanup;
-  only the full recovery flow offers optional voice restoration.
-- Preserve current calibration, unselected slots and their titles, and unrelated
-  settings. Legacy imports provision ST with an editable base picker. Fixed
-  preset firmware constrains selected bases in the native model and routes them
-  directly to their eight parameters. Compiled behavior is separate from
-  physical menu, recall and playback acceptance.
+- **绝不重放结果不明的写入**：遇到未知结果、超时或断连立即停机；只从已落盘事务状态恢复，仅对已知只读就绪/忙态重试。
+- **显式设备访问**：应用启动、体检、离线构建与测试绝不打开 USB；同一时刻只允许一个服务会话。
+- **服务模式绑定**：按普通 USB 产品字符串校验、认证，再用传统十六进制文本序列号摘要绑定 AP 属性 `00e70003`；不得以 TUR/`getCameraInfo` 作为前置，不得用 HASP 哈希替代。
+- **内存与 ABI 边界**：严禁把全零存储区当作空闲所有权证据；必须核对精确加载段、引用、生命周期、BSS 边界、ELF `PT_LOAD` 段偏移差（`appFw.so` 第二段 `+0x10000`）与调用约定。
+- **禁止复用的历史废弃路径**：不得复用失败的显示/段/图标旧方案、已撤回的 `0xff2f04` 通知改动或已退役的 `bootstrap6`。
+- **写后必验与保留项**：写后必须完整逐字节读回；保持 FL/FL2/FL3 正常工作，保留机身校准数据、未选槽位与无关设置。名称、图标、预览、成片与 EXIF 元数据是彼此独立的管线。
+- **首次授信与恢复**：`trustinstall.py` 在状态缺失或损坏时必须严格 fail-closed；本地恢复通过官方 2.01 固件和版本准备（`dat4 -> 2.00`）后手动卡刷完成，不重新引入旧 USB 整机直写恢复。
 
-## Camera safety
+## 证据边界与隐私
 
-- Never repeat a write with an unknown outcome. Recover from existing transaction
-  results; retry only known read-only readiness/busy states. An unknown result,
-  timeout or disconnect stops.
-- Only explicit device actions open USB; doctor/offline commands and app startup
-  never do. Run offline validation before camera interaction. One service session
-  at a time.
-- Service entry checks the normal USB product string, authenticates, then binds AP
-  property `00e70003` using the legacy hex-text serial digest. Do not make TUR
-  readiness or getCameraInfo prerequisites, or substitute a HASP hash.
-- FL23 admits model/user-confirmed version 2.01 without a firmware fingerprint
-  whitelist. New FL23 and checkpoint workers use edited-byte checks and full host
-  byte readback, without firmware SHA gates or repeated package SHA scans. Keep
-  actual patch-position conflict guards and body-bound backups.
-- Existing LUT import adapters keep their source fingerprints. Single-slot
-  restoration uses byte checks without firmware/backup/worker hash gates.
-  Checkpoint rollback is independent of job order and output fingerprints.
-- After writing: full readback; size/inode/mount/cleanup checks; check that saved
-  and runtime settings are preserved; inspect retained images. A kernel boot is
-  not proof of direct CP RAM state.
-- Never treat zero-filled storage as proof of ownership. Check exact mapped and
-  loaded extents, references, lifetime and BSS boundaries. Audit the ABI and
-  every entry boundary.
-- Do not reuse the failed display/segment/icon approach or the withdrawn
-  `0xff2f04` notification change. Retired `bootstrap6` is prohibited.
-- Keep FL/FL2/FL3 working. Names, preview, photo output and metadata are separate
-  paths.
+- **严禁夸大验证范围**：离线测试、ASan/UBSan、TLA+ 模型、Unicorn/QEMU 仿真和完整磁盘读回均**不等于**实机冷启动成功、热稳定性通过或全模式验收。涉及实机操作时，必须等全部 I/O 结束后再提示拔线、关机并取电池冷启动。
+- **隐私与版权红线**：严禁将完整官方/修改固件、机身备份、校准数据、照片、私钥、凭据、本机私有路径或反汇编缓存提交到 Git 或发布包中。本地逆向反汇编中间产物统一放在已 gitignore 的 `.re-cache/` 目录。
+- **非商业与署名**：遵循仓库既有非商业许可与第三方署名（见 [docs/notices.md](docs/notices.md)）。
 
-## Legacy CLI contracts (`lut.py`, `recovery.py`, `FL23.cmd`)
+## 文档维护规则
 
-- `FL23.cmd` only prepares/installs/verifies; `lut.py` imports and restores one
-  slot; complete rollback belongs to `recovery.py`. Both install orders must work.
-- CLI writes need fresh source identity/settings, two independently
-  reconstructable verified backups (shared compressed store plus per-slot
-  checkpoints), a tested inverse, native preflight and adequate power. No automatic
-  deletion of either store; do not reintroduce repeated raw program/readback copies.
-- Settings checks cover writable AP group `02cf` and four protected CP units.
-  Unrelated runtime groups and the known `02cf0b6e` diagnostic value are not
-  install gates or write targets.
-- Use exact adapter source identities. `device_layout` supports pinned stock/FL23,
-  reconstructed standalone masks and legacy full7-v4 updates. V4 retries uploads
-  of validated cached live-view tables; don't promise zero timing/power cost.
-- Slot restoration creates a fresh transaction over current state and preserves
-  later changes to other slots; it rejects later changes to the selected
-  table/title/recipe and clears the selected mask bit on first activation.
-- Initial checkpoint rollback targets backup2 directly with fresh current bytes and
-  restores only project look fields, never calibration or counters. Legacy FL23
-  archives carry serial property `00e70003`; disclose the historical missing flash
-  snapshot.
-
-## Claims and evidence
-
-- Offline manifests, candidates, emulation results and full disk readback are not
-  an installation, a successful boot or a physical test. Ask for physical actions
-  only after all I/O has ended. Confirm preview, photos/playback and original looks
-  separately. No broad stability claim from one camera.
-- Mac USB, stock first-install and physical restoration on other bodies remain
-  untested unless the changelog records otherwise.
-- DCP/LUT conversion is a fitted approximation; do not equate native-grid
-  precision with full DCP fidelity. End-user conversion stays offline. The paired
-  library needs all color pairs; monochrome entries require the owner's
-  independent-error criteria.
-
-## Privacy
-
-Keep full firmware, body backups/calibration, photos, credentials, private paths
-and private derived manifests out of the repository and packages. Original DCPs
-are distributed only as Release attachments with unchanged bytes and original
-attribution. The owner obtained permission for every DCP (Fuji-style, Ricoh,
-FL2/FL3) and licensed them under MIT (October 22).
-
-## Documentation
-
-Keep the documentation set small: `README.md`/`README.zh-CN.md` (users),
-`docs/{en,zh-CN}/` `lut-formats.md`, `changelog.md`, `notices.md` and
-`development.md`, and this file. Keep English and Simplified Chinese in sync. Don't add
-per-feature guides or research notes; record decisions in the changelog.
+- 本仓库仅维护**单语言（简体中文）**文档，不维护双语镜像：
+  - `README.md`：项目首页、Fork 特性、快速启动与使用说明。
+  - `docs/development.md`：开发与模块总览。
+  - `docs/architecture/`：核心技术架构与领域知识文档（如 `hardware.md`、`precapture.md`）。
+  - `docs/lut-formats.md`、`docs/notices.md`、`docs/changelog.md`：格式规范、许可/风险声明（`src/desktopapp/disclaimer.py` 直接读取 `docs/notices.md`）与更新记录。
+- 增删或移动文档后，运行 `.venv/bin/python dev/release/check_publication.py` 确认全部本地链接有效且无私有路径泄露。

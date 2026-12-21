@@ -1,6 +1,6 @@
 # Sony A7C II（ILCE-7CM2）硬件与双处理器固件架构参考
 
-[开发说明](development.md) · [预拍摄技术文档](precapture.md) · [English](../en/hardware-architecture.md)
+[首页](../../README.md) · [开发说明](../development.md) · [预拍摄技术文档](precapture.md)
 
 本文档汇总 Sony A7C II（ILCE-7CM2，官方固件 `2.01 ALLLANG`）的硬件组成、异构双处理器拓扑、闪存分区、启动与模块依赖、跨核 IPC、核心子系统（显示、输入、配置、存储、USB 服务模式、成像管线）以及离线验证方法论，作为本仓库长期维护与新功能开发的领域知识参考。
 

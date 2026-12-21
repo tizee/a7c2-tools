@@ -42,7 +42,7 @@ for identity_file in ensure_signing(identity_dir):datas.append((str(identity_fil
 for folder in ('src/desktopapp', 'src/camera_runtime', 'src/looks/looktool',
                'src/looks/assets', 'src/looks/licenses', 'src/looks/native', 'src/fl23/native', 'src/fl23/assets',
                'src/fl23/vendor', 'src/fl23/licenses',
-               'src/vertical', 'src/shutter_sound', 'src/camera_api', 'plugins', 'desktop-assets', 'dev/ssh', 'dev/firmware'):
+               'src/vertical', 'src/shutter_sound', 'src/camera_api', 'src/precapture', 'plugins', 'desktop-assets', 'dev/ssh', 'dev/firmware'):
     for source in (root / folder).rglob('*'):
         relative = source.relative_to(root)
         if relative.parts[:2]==('desktop-assets','profile-library-v1'):continue
@@ -61,11 +61,11 @@ for folder in ('src/desktopapp', 'src/camera_runtime', 'src/looks/looktool',
 for relative,source in install_files().items():
     folder='desktop-assets/presets/default-six-v1' if sys.platform=='darwin' else 'desktop-assets/profile-library-v1'
     datas.append((str(source),str(Path(folder)/Path(relative).parent)))
-for name in ('desktop.py', 'LICENSE', 'README.md', 'README.zh-CN.md', 'desktop-requirements.txt',
+for name in ('desktop.py', 'LICENSE', 'README.md', 'desktop-requirements.txt',
              'dev/desktop/macos_release_smoke.py',
              'dev/desktop/firmware_matrix.py',
-             'dev/desktop/offline_smoke.py', 'dev/desktop/color_smoke.py', 'dev/desktop/m4_portrait_smoke.py', 'dev/desktop/install_pack_smoke.py', 'dev/desktop/output_directory_smoke.py', 'dev/desktop/native_firmware_smoke.py', 'dev/desktop/card_smoke.py', 'dev/desktop/card_activation_smoke.py', 'dev/desktop/card_flow_smoke.py', 'docs/en/lut-formats.md', 'docs/zh-CN/lut-formats.md',
-             'docs/en/notices.md', 'docs/zh-CN/notices.md', 'docs/licenses/a7c2-fl23-macos-MIT.txt',
+             'dev/desktop/offline_smoke.py', 'dev/desktop/color_smoke.py', 'dev/desktop/m4_portrait_smoke.py', 'dev/desktop/install_pack_smoke.py', 'dev/desktop/output_directory_smoke.py', 'dev/desktop/native_firmware_smoke.py', 'dev/desktop/card_smoke.py', 'dev/desktop/card_activation_smoke.py', 'dev/desktop/card_flow_smoke.py', 'docs/lut-formats.md',
+             'docs/notices.md', 'docs/licenses/a7c2-fl23-macos-MIT.txt',
              'docs/licenses/project-legacy-MIT.txt',
              'calibration/a7c2-2.01.virtual.npz'):
     datas.append((str(root / name), str(Path(name).parent)))

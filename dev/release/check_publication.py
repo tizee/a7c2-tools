@@ -36,18 +36,16 @@ def main():
     if not (ROOT/'lut.py').is_file():errors.append('Missing LUT Python entry')
     if {p.name for p in ROOT.glob('*.cmd')}!={'FL23.cmd'}:errors.append('Expected original FL23 CMD only')
     if any(p.suffix.lower() in ['.cmd','.ps1'] or p.name=='gui.py' for p in (ROOT/'src/looks').rglob('*') if p.is_file()):errors.append('Retired LUT launcher or GUI remains')
-    english={p.relative_to(ROOT/'docs/en').as_posix() for p in (ROOT/'docs/en').rglob('*.md')}
-    chinese={p.relative_to(ROOT/'docs/zh-CN').as_posix() for p in (ROOT/'docs/zh-CN').rglob('*.md')}
-    if english!=chinese or english!={'changelog.md','development.md','lut-formats.md','notices.md'}:
-        errors.append('Expected the four matching English/Simplified Chinese documents')
-    expected_markdown={'README.md','README.zh-CN.md','AGENTS.md','src/fl23/NOTICE.md'}
-    expected_markdown|={'docs/'+lang+'/'+name for lang in ['en','zh-CN'] for name in english}
-    actual_markdown={p.relative_to(ROOT).as_posix() for p in files if p.suffix=='.md'}
-    if actual_markdown!=expected_markdown:errors.append('Markdown outside the documented bilingual structure')
-    for p in files:
-        if p.suffix=='.md' and ('zh-TW' in p.name or '(鑻辨枃)' in p.read_text(encoding='utf-8') or '锛堣嫳鏂囷級' in p.read_text(encoding='utf-8')):errors.append('Retired language reference: '+str(p.relative_to(ROOT)))
+    docs_md={p.relative_to(ROOT/'docs').as_posix() for p in (ROOT/'docs').rglob('*.md')}
+    required_docs={'changelog.md','development.md','lut-formats.md','notices.md','architecture/hardware.md','architecture/precapture.md'}
+    if not required_docs.issubset(docs_md):
+        errors.append('Missing required docs: '+str(sorted(required_docs-docs_md)))
+    if (ROOT/'docs/en').exists() or (ROOT/'docs/zh-CN').exists():
+        errors.append('Legacy bilingual docs/en or docs/zh-CN directory remains')
+    if (ROOT/'README.zh-CN.md').exists():
+        errors.append('Legacy README.zh-CN.md remains; keep single README.md')
     manifest=json.loads((ROOT/'docs/profiles/manifest.json').read_text(encoding='utf-8'))
-    if len(manifest['profiles'])!=18:errors.append('Expected all18 DCP references')
+    if len(manifest['profiles'])!=18:errors.append('Expected all 18 DCP references')
     if errors:raise ValueError('\n'.join(errors))
-    print(json.dumps({'public_files_checked':len(files),'local_markdown_links_checked':links,'bilingual_guide_pairs':len(english),'UTF8_and_Python_syntax_verified':True,'DCP_manifest_count':18,'camera_io':False},indent=2))
+    print(json.dumps({'public_files_checked':len(files),'local_markdown_links_checked':links,'docs_markdown_count':len(docs_md),'UTF8_and_Python_syntax_verified':True,'DCP_manifest_count':18,'camera_io':False},indent=2))
 if __name__=='__main__':main()

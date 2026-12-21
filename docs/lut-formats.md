@@ -2,7 +2,7 @@
 
 开发版拟合已改为平均CIEDE2000、允许非凹单调Gamma、原生参数优先及轻量残差网格。/2文件布局、菜单图标与配套DCP输出保持兼容；当前分发包和云端仍使用此前拟合器。
 
-[首页](../../README.zh-CN.md) · [English](../en/lut-formats.md)
+[首页](../README.md) · [开发说明](development.md)
 
 **桌面与云端转换器现支持明确选择输入／输出曲线和色域，不再仅限 sRGB。** 网站与手机 App 共用 remote-win 的独立计算队列，桌面 EXE 可离线计算。都生成同名 A7Look 与 DCP，默认使用带菜单图标的 `a7c2-creative-look/2`。
 
@@ -169,7 +169,7 @@ with Path("Grid-example.a7look").open("x", encoding="utf-8") as stream:
 
 ### 为文件附加图标
 
-打开仓库中的 [离线图标生成器](../../dev/desktop/look-icon-generator.html)，或者直接打开单独分发的HTML文件。
+打开仓库中的 [离线图标生成器](../dev/desktop/look-icon-generator.html)，或者直接打开单独分发的HTML文件。
 
 1. 输入1–4字符缩写，或导入PNG。调整图案大小及垂直位置，查看26×19实际尺寸。
 2. 导出PNG用于其他编辑器，或导出图标JSON用于代码封装。

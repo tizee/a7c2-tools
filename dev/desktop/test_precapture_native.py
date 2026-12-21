@@ -1,7 +1,7 @@
 """Unicorn ARMv7-A Thumb-2 and AArch64 ABI/control-flow tests for compiled precapture payloads."""
 import struct
 import pytest
-from unicorn import Uc, UC_ARCH_ARM, UC_ARCH_ARM64, UC_MODE_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+from unicorn import Uc, UC_ARCH_ARM, UC_ARCH_ARM64, UC_MODE_ARM, UC_MODE_THUMB, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import (
     UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
     UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
@@ -232,6 +232,13 @@ class CPHarness:
             'normal_stop': 0x00458E84,
             'stop_finish': 0x00458EE6,
             'lamp_resume': 0x00B17426,
+            'event_done_native': 0x00B22CFE,
+            'event_exit': 0x004B54AA,
+            'event_resume': 0x004B51D8,
+            'capture_done_orig': 0x00B15EA4,
+            'capture_done_job': 0x00B15EB2,
+            'pool_alloc_native': 0x005F267C,
+            'pool_alloc_resume': 0x00B098A0,
         }
         mapped = {0x00C2F000, 0x00C30000}
         for va in self.native_addrs.values():
@@ -351,3 +358,214 @@ def test_cp_compiled_thumb_via_a7_fixed_and_veneers():
     h.run(h.veneers['pair_fallback'],
           regs={UC_ARM_REG_R6: 0, UC_ARM_REG_R10: rec_owner, UC_ARM_REG_R5: 3, UC_ARM_REG_R4: rec_table},
           stop_at=h.native_addrs['normal_stop'])
+
+
+def _setup_vdf_harness(compiled_cp):
+    """Map official 2.01 VDF device object (0x010F5480) and vtable (0x00D28098 -> 0x006E53B1)."""
+    h = CPHarness(compiled_cp)
+    dev_addr = 0x010F5480
+    vtbl_addr = 0x00D28098
+    fn_addr = 0x006E53B0  # Thumb entry is 0x006E53B1
+    for pg in (_align_down(dev_addr), _align_down(vtbl_addr), _align_down(fn_addr)):
+        try:
+            h.uc.mem_map(pg, 0x1000)
+        except Exception:
+            pass
+    h.uc.mem_write(dev_addr, struct.pack('<I', vtbl_addr))
+    h.uc.mem_write(dev_addr + 4, b'\x00')
+    h.uc.mem_write(vtbl_addr + 0x1C, struct.pack('<I', fn_addr | 1))
+
+    vdf_calls = []
+
+    def on_vdf_finish(hh):
+        this_ptr = hh.uc.reg_read(UC_ARM_REG_R0)
+        vdf_calls.append(this_ptr)
+        # Mirror stock 0x006E53BA/0x006E541C: mov r4, r0; ...; strb r6, [r4, #4]
+        if this_ptr == dev_addr:
+            hh.uc.mem_write(this_ptr + 4, b'\x01')
+        hh.ret()
+
+    h.hooks[h.native_addrs['dev_get']] = lambda hh: hh.ret(dev_addr)
+    h.hooks[fn_addr] = on_vdf_finish
+    h.hooks[h.native_addrs['pool_alloc_native']] = lambda hh: hh.ret()
+    # Enable VDF gate=0 and VDF state=3
+    h.uc.mem_write(0x01A53417, b'\x00')
+    h.uc.mem_write(0x01A3AB08, struct.pack('<I', 3))
+    return h, dev_addr, vdf_calls
+
+
+def _write_precache_handle(h, handle_va, frame_va, *, stage=4, tag=0x12345678):
+    """Populate a precache frame handle and frame struct in Unicorn memory."""
+    h.uc.mem_write(handle_va, struct.pack('<I', frame_va))
+    h.uc.mem_write(handle_va + 0x20, struct.pack('<I', stage))
+    h.uc.mem_write(frame_va + 0x208, struct.pack('<I', tag))
+    h.uc.mem_write(frame_va + 0x210, struct.pack('<I', 1))      # mode_flag
+    h.uc.mem_write(frame_va + 0x9ED, b'\x00')                    # field_9ed
+    h.uc.mem_write(frame_va + 0xBB4, struct.pack('<I', 0))      # field_bb4
+    h.uc.mem_write(frame_va + 0x5C10, struct.pack('<I', 0))     # field_5c10
+    h.uc.mem_write(frame_va + 0x6078, struct.pack('<I', 1))     # field_6078
+    h.uc.mem_write(frame_va + 0x617C, struct.pack('<I', 0))     # field_617c
+    h.uc.mem_write(frame_va + 0x66E8, struct.pack('<I', 2))     # capture_type = 2
+
+
+def test_cp_vdf_virtual_call_preserves_this_pointer_and_stage6_pairs():
+    """Finding 1: VDF virtual call must pass dev (0x010F5480) in r0 and write state at 0x010F5484."""
+    compiled = compile_precapture()
+    h, dev_addr, vdf_calls = _setup_vdf_harness(compiled['cp'])
+
+    handle_va = 0x01A31F4C + 5 * 68
+    frame_va = h.SCRATCH + 0x1000
+    _write_precache_handle(h, handle_va, frame_va, stage=4, tag=0xAABBCCDD)
+
+    # Stage 4: early VDF finish executes once with r0 == 0x010F5480
+    rc = h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va})
+    assert rc == 0
+    assert vdf_calls == [dev_addr], f'Expected VDF this=0x{dev_addr:08x}, got {[hex(x) for x in vdf_calls]}'
+    assert h.uc.mem_read(dev_addr + 4, 1) == b'\x01'
+
+    # Stage 6: claims token and jumps to job resume (0x00B15EB2) without calling VDF again
+    h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 6))
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va},
+          stop_at=h.native_addrs['capture_done_job'])
+    assert len(vdf_calls) == 1
+
+
+def test_cp_ipc_completion_and_reserve_fail_preserve_reply_and_next_txn_under_preemption():
+    """Finding 2: Releasing IDLE must not corrupt reply (seq, route) or wipe next QUEUED txn B."""
+    compiled = compile_precapture()
+
+    for scenario in ('event_done', 'reserve_fail'):
+        h = CPHarness(compiled['cp'])
+        sent = []
+        injected = [False]
+
+        def on_send(hh):
+            pkt = bytes(hh.uc.mem_read(hh.uc.reg_read(UC_ARM_REG_R0), hh.uc.reg_read(UC_ARM_REG_R1)))
+            sent.append((struct.unpack('<3I', pkt), hh.uc.reg_read(UC_ARM_REG_R2)))
+            hh.ret()
+
+        # Simulate concurrent IPC receiver starting txn B (seq=42, route=8, pending=QUEUED)
+        # immediately AFTER txn A's IDLE (0) store into ctx.pending (0x02880008) commits.
+        arm_inject = [False]
+
+        def on_pending_write(uc, access, addr, size, value, _):
+            if addr == 0x02880008 and value == 0 and not injected[0]:
+                arm_inject[0] = True
+
+        def on_step_inject(uc, addr, size, _):
+            if arm_inject[0] and not injected[0]:
+                arm_inject[0] = False
+                assert struct.unpack('<I', uc.mem_read(0x02880008, 4))[0] == 0
+                injected[0] = True
+                # Write txn B context: pending=1(QUEUED), gen=2, seq=42, route=8, pid=0x4173
+                uc.mem_write(0x02880008, struct.pack('<5I', 1, 2, 42, 8, 0x4173))
+
+        h.uc.hook_add(UC_HOOK_MEM_WRITE, on_pending_write, begin=0x02880008, end=0x0288000B)
+        h.uc.hook_add(UC_HOOK_CODE, on_step_inject)
+        h.hooks[h.native_addrs['send']] = on_send
+        h.hooks[h.native_addrs['event_done_native']] = lambda hh: hh.ret(0)
+        h.hooks[h.native_addrs['idle']] = lambda hh: hh.ret(1)     # busy
+        h.hooks[h.native_addrs['reserve']] = lambda hh: hh.ret(1)  # reserve fails
+
+        # Pre-populate txn A: seq=41, route=7, pid=0x4173, gen=1
+        pending_a = 2 if scenario == 'event_done' else 1  # APPLIED vs QUEUED
+        h.uc.mem_write(0x02880008, struct.pack('<5I', pending_a, 1, 41, 7, 0x4173))
+
+        ev_addr = h.SCRATCH + 0x100
+        h.uc.mem_write(ev_addr, struct.pack('<5I', 0x8206, 41, 0x50434252, 1, 0))
+
+        if scenario == 'event_done':
+            h.run(h.veneers['cp_event_done'], regs={UC_ARM_REG_R4: ev_addr})
+            expected_status = 0xF000
+        else:
+            capcon_addr = h.SCRATCH + 0x200
+            h.uc.mem_write(capcon_addr, struct.pack('<4I', 0, h.SCRATCH + 0x300, 0, h.SCRATCH + 0x340))
+            h.run(h.veneers['cp_event_entry'],
+                  regs={UC_ARM_REG_R4: ev_addr, UC_ARM_REG_R5: capcon_addr},
+                  stop_at=h.native_addrs['event_exit'])
+            expected_status = 0xF001
+
+        assert injected[0], f'{scenario}: preemption hook did not trigger on IDLE release'
+        assert len(sent) == 1
+        words, route = sent[0]
+        assert (words[1], route, words[2]) == (41, 7, expected_status), (
+            f'{scenario}: expected A reply (seq=41, route=7, status={hex(expected_status)}), '
+            f'got ({words[1]}, {route}, {hex(words[2])})'
+        )
+        pending_after = struct.unpack('<I', h.uc.mem_read(0x02880008, 4))[0]
+        assert pending_after == 1, f'{scenario}: txn B pending was wiped to {pending_after}, expected QUEUED (1)'
+
+
+def test_cp_vdf_token_lifecycle_all_six_scenarios():
+    """Finding 3: Check all 6 VDF token scenarios (non-pool, occupied slot, realloc, dup stage 4/6)."""
+    compiled = compile_precapture()
+    h, dev_addr, vdf_calls = _setup_vdf_harness(compiled['cp'])
+    frame_a = h.SCRATCH + 0x1000
+    frame_b = h.SCRATCH + 0x8000
+    # Ensure frame_b + 0x66EC fits in SCRATCH
+    h.uc.mem_map(h.SCRATCH + 0x10000, 0x10000)
+
+    # 1. Non-pool handle (misaligned / out of 500-slot range): must NOT run early VDF, falls back to native
+    bad_handle = 0x01A31F4C + 4
+    _write_precache_handle(h, bad_handle, frame_a, stage=4, tag=0x1111)
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: bad_handle},
+          stop_at=h.native_addrs['capture_done_orig'])
+    assert vdf_calls == [], 'Non-pool handle must not trigger early VDF'
+
+    # 2. Valid Stage 4 -> Duplicate Stage 4 -> Stage 6: VDF must run exactly once
+    handle_0 = 0x01A31F4C + 10 * 68
+    _write_precache_handle(h, handle_0, frame_a, stage=4, tag=0x2222)
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
+    assert vdf_calls == [dev_addr]
+    # Duplicate Stage 4 on same (frame, tag): must NOT call VDF again, returns 0 early
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
+    assert len(vdf_calls) == 1, 'Duplicate stage 4 must not re-run VDF finish'
+    # Stage 6 claims token and skips VDF
+    h.uc.mem_write(handle_0 + 0x20, struct.pack('<I', 6))
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0},
+          stop_at=h.native_addrs['capture_done_job'])
+    assert len(vdf_calls) == 1
+
+    # 3. Duplicate Stage 6 on already-claimed slot: falls back to native, does not mis-claim
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0},
+          stop_at=h.native_addrs['capture_done_orig'])
+
+    # 4. Occupied token slot (different frame): must NOT overwrite old token and must NOT run early VDF
+    vdf_calls.clear()
+    handle_1 = 0x01A31F4C + 11 * 68
+    _write_precache_handle(h, handle_1, frame_a, stage=4, tag=0x3333)
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1}) == 0
+    assert len(vdf_calls) == 1
+    # Different frame_b arrives on same slot while frame_a's token is still occupied
+    _write_precache_handle(h, handle_1, frame_b, stage=4, tag=0x4444)
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1},
+          stop_at=h.native_addrs['capture_done_orig'])
+    assert len(vdf_calls) == 1, 'Occupied slot conflict must not run early VDF'
+    # Old token for frame_a must still be intact (not overwritten by frame_b)
+    _write_precache_handle(h, handle_1, frame_a, stage=6, tag=0x3333)
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1},
+          stop_at=h.native_addrs['capture_done_job'])
+
+    # 5. Handle reallocation (cp_pool_allocate_clear): clears old token so new frame cannot claim it
+    vdf_calls.clear()
+    handle_2 = 0x01A31F4C + 12 * 68
+    _write_precache_handle(h, handle_2, frame_a, stage=4, tag=0x5555)
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_2}) == 0
+    assert len(vdf_calls) == 1
+    h.run(h.veneers['cp_pool_allocate_clear'],
+          regs={UC_ARM_REG_R6: 0x01A31F40, UC_ARM_REG_R5: handle_2},
+          stop_at=h.native_addrs['pool_alloc_resume'])
+    h.uc.mem_write(handle_2 + 0x20, struct.pack('<I', 6))
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_2},
+          stop_at=h.native_addrs['capture_done_orig'])
+
+    # 6. Uncommitted (RESERVED) token during in-flight VDF finish must NOT be claimable by stage 6
+    slot_13_va = 0x02880040 + 13 * 8
+    handle_3 = 0x01A31F4C + 13 * 68
+    _write_precache_handle(h, handle_3, frame_a, stage=6, tag=0x6666)
+    # Write RESERVED state (owner | 1, tag) directly as if Stage 4 is still inside finish(dev)
+    h.uc.mem_write(slot_13_va, struct.pack('<2I', frame_a | 1, 0x6666))
+    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_3},
+          stop_at=h.native_addrs['capture_done_orig'])
+    # Token must remain RESERVED (not cleared by failed claim)
+    assert struct.unpack('<2I', h.uc.mem_read(slot_13_va, 8)) == (frame_a | 1, 0x6666)

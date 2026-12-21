@@ -27,8 +27,8 @@ pc_status_t pc_apply_setting(pc_ctx_t *ctx, const pc_setting_pkt_t *pkt);
 pc_status_t pc_begin_shooting(pc_ctx_t *ctx, const pc_shooting_pkt_t *pkt,
                               uint32_t route, uint32_t *out_generation);
 
-/* Roll back QUEUED -> IDLE when native event enqueue fails. */
-void pc_abort_queued(pc_ctx_t *ctx);
+/* Roll back QUEUED -> IDLE when native event enqueue fails and snapshot reply. */
+pc_status_t pc_abort_queued(pc_ctx_t *ctx, uint32_t generation, pc_reply_t *out_reply);
 
 /* Check whether an incoming CAPCON event matches the current transaction. */
 uint32_t pc_event_matches(const pc_ctx_t *ctx, uint32_t ev_seq,
@@ -41,12 +41,15 @@ pc_event_action_t pc_event_step(pc_ctx_t *ctx, uint32_t is_busy, uint32_t ev_wak
  * Returns 1 if caller should clear G+0xf1 bit0 (first defer), else 0. */
 uint32_t pc_mark_deferred(pc_ctx_t *ctx);
 
-/* Record ring reservation failure and return status to send to AP (0xF001). */
-uint32_t pc_fail_reserve(pc_ctx_t *ctx);
+/* Record ring reservation failure, snapshot ERR reply, and release pending -> IDLE once. */
+pc_status_t pc_fail_reserve(pc_ctx_t *ctx, uint32_t ev_seq,
+                            uint32_t ev_tag, uint32_t ev_gen,
+                            pc_reply_t *out_reply);
 
-/* Complete APPLIED transaction and clear pending -> IDLE before replying. */
+/* Complete APPLIED transaction: snapshot OK reply while owning ctx, then release -> IDLE once. */
 pc_status_t pc_complete_applied(pc_ctx_t *ctx, uint32_t ev_seq,
-                                uint32_t ev_tag, uint32_t ev_gen);
+                                uint32_t ev_tag, uint32_t ev_gen,
+                                pc_reply_t *out_reply);
 
 /* Read effective window in ms for cp_time_config (returns 0 if not ready). */
 uint32_t pc_effective_window_ms(const pc_ctx_t *ctx);
@@ -62,8 +65,11 @@ uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta);
 /* Convert native CP handle VA to 0..499 pool index without libcalls. */
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index);
 
-/* Atomic token operations for 500-slot VDF completion table. */
-void pc_token_publish(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
+/* Two-phase atomic token operations for 500-slot VDF completion table:
+ * reserve (0 -> owner|1,tag) before VDF finish, commit (owner|1 -> owner) after,
+ * claim (owner,tag -> 0) at stage 6. Stage 6 never claims an uncommitted slot. */
+pc_token_reserve_t pc_token_reserve(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
+pc_status_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
 uint32_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
 void pc_token_clear(pc_token_slot_t *slot);
 

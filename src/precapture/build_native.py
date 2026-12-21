@@ -13,11 +13,13 @@ import subprocess
 import tempfile
 
 from elftools.elf.elffile import ELFFile
+from looktool import fixedarena
 
 NATIVE_DIR = Path(__file__).resolve().parent / 'native'
 
-CP_CODE_BASE_VA = 0x02701000
-CP_CODE_MAX_BYTES = 0x4000  # Matches fixedarena.CODE_SLOTS['precapture']
+# Single source of truth: query shared A7_FIXED allocator for CP code/state slots.
+CP_CODE_BASE_VA, CP_CODE_MAX_BYTES = fixedarena.slot_code_va('precapture')
+CP_STATE_BASE_VA, CP_STATE_MAX_BYTES = fixedarena.slot_state_va('precapture')
 
 AP_CODE_BASE_VA = 0x051A6D00
 AP_CODE_MAX_BYTES = 0x051A7718 - AP_CODE_BASE_VA  # 2584 B inside appFw.so PT_LOAD #0 tail
@@ -97,22 +99,33 @@ def compile_precapture(zig=None):
     """Compile CP (ARMv7-A Thumb-2) and AP (AArch64) precapture payloads via zig cc."""
     zig_bin = find_zig(zig)
     version = subprocess.check_output([zig_bin, 'version'], text=True).strip()
+    code_va, code_cap = fixedarena.slot_code_va('precapture')
+    state_va, state_cap = fixedarena.slot_state_va('precapture')
     with tempfile.TemporaryDirectory(prefix='a7c2-precapture-cc-') as td:
         work = Path(td)
         env = os.environ.copy()
         env['ZIG_GLOBAL_CACHE_DIR'] = str(work / 'zig-global')
         env['ZIG_LOCAL_CACHE_DIR'] = str(work / 'zig-local')
 
+        cp_ld = work / 'cp_link.ld'
+        cp_ld_template = (NATIVE_DIR / 'cp_link.ld').read_text(encoding='utf-8')
+        if '@PC_CODE_BASE_VA@' not in cp_ld_template:
+            raise ValueError('cp_link.ld missing @PC_CODE_BASE_VA@ placeholder')
+        cp_ld.write_text(cp_ld_template.replace('@PC_CODE_BASE_VA@', f'0x{code_va:08X}'), encoding='utf-8')
+
         cp_elf = work / 'cp_precapture.elf'
         cp_cmd = [
             zig_bin, 'cc', '-target', 'arm-freestanding-eabi', '-mcpu=cortex_a9', '-mthumb',
             *COMMON_CFLAGS,
+            f'-DPC_CODE_BASE_VA=0x{code_va:08X}U',
+            f'-DPC_STATE_BASE_VA=0x{state_va:08X}U',
+            f'-DPC_STATE_SLOT_BYTES=0x{state_cap:08X}U',
             '-I', str(NATIVE_DIR),
             str(NATIVE_DIR / 'pc_core.c'),
             str(NATIVE_DIR / 'cp_hooks.c'),
             str(NATIVE_DIR / 'cp_stubs.S'),
             '-nostdlib', '-Wl,--gc-sections', '-Wl,--build-id=none',
-            '-Wl,-e,cp_setting', '-Wl,-T,' + str(NATIVE_DIR / 'cp_link.ld'),
+            '-Wl,-e,cp_setting', '-Wl,-T,' + str(cp_ld),
             '-o', str(cp_elf),
         ]
         subprocess.run(cp_cmd, check=True, env=env, capture_output=True, text=True)
@@ -131,6 +144,6 @@ def compile_precapture(zig=None):
         ]
         subprocess.run(ap_cmd, check=True, env=env, capture_output=True, text=True)
 
-        cp = _extract_elf(cp_elf, CP_CODE_BASE_VA, CP_CODE_MAX_BYTES, CP_REQUIRED_SYMBOLS, thumb=True)
+        cp = _extract_elf(cp_elf, code_va, code_cap, CP_REQUIRED_SYMBOLS, thumb=True)
         ap = _extract_elf(ap_elf, AP_CODE_BASE_VA, AP_CODE_MAX_BYTES, AP_REQUIRED_SYMBOLS, thumb=False)
         return dict(zig_version=version, cp=cp, ap=ap)

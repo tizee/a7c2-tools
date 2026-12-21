@@ -62,13 +62,14 @@ static void test_setting_and_shooting_state_machine(void) {
     bad_set.trigger_code = 0U;
     assert(pc_apply_setting(&ctx, &bad_set) == PC_STATUS_ERR_ARG);
 
-    /* Shooting IDLE -> QUEUED -> APPLIED -> IDLE. */
+    /* Shooting IDLE -> QUEUED -> APPLIED -> IDLE with immutable reply snapshot. */
     pc_shooting_pkt_t sht_pkt = {PC_IPC_KIND_CMD, 0U, PC_IPC_CMD_SHOOTING, 42U, 1U};
     uint32_t gen = 0U;
+    pc_reply_t reply = {0U, 0U, 0U, 0U};
     assert(pc_begin_shooting(NULL, &sht_pkt, 7U, &gen) == PC_STATUS_ERR_ARG);
     assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK && gen == 1U);
     assert(ctx.pending == PC_PENDING_QUEUED);
-    /* Busy while queued. */
+    /* Busy while queued (both apply_setting and begin_shooting). */
     assert(pc_apply_setting(&ctx, &set_pkt) == PC_STATUS_ERR_BUSY);
     assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_ERR_BUSY);
     assert(pc_event_matches(&ctx, 42U, PC_EVENT_TAG, 1U) == 1U);
@@ -78,16 +79,30 @@ static void test_setting_and_shooting_state_machine(void) {
 
     assert(pc_event_step(&ctx, 0U, 0U) == PC_EV_ACTION_APPLY);
     assert(ctx.pending == PC_PENDING_APPLIED && ctx.active_enabled == 1U && ctx.active_ms == 300U);
-    assert(pc_complete_applied(&ctx, 99U, PC_EVENT_TAG, 1U) == PC_STATUS_ERR_STATE);
-    assert(pc_complete_applied(&ctx, 42U, PC_EVENT_TAG, 1U) == PC_STATUS_OK);
+    assert(pc_complete_applied(&ctx, 99U, PC_EVENT_TAG, 1U, &reply) == PC_STATUS_ERR_STATE);
+    assert(pc_complete_applied(&ctx, 42U, PC_EVENT_TAG, 1U, NULL) == PC_STATUS_ERR_ARG);
+    assert(pc_complete_applied(&ctx, 42U, PC_EVENT_TAG, 1U, &reply) == PC_STATUS_OK);
     assert(ctx.pending == PC_PENDING_IDLE);
+    assert(reply.seq == 42U && reply.route == 7U &&
+           reply.cmd == PC_IPC_CMD_SHOOTING && reply.status == PC_IPC_STATUS_OK);
 
-    /* Generation wrap UINT32_MAX -> 1, plus abort path. */
+    /* CLAIMING state rejects concurrent producers and CAPCON events. */
+    ctx.pending = PC_PENDING_CLAIMING;
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_ERR_BUSY);
+    assert(pc_apply_setting(&ctx, &set_pkt) == PC_STATUS_ERR_BUSY);
+    assert(pc_event_step(&ctx, 0U, 0U) == PC_EV_ACTION_DROP);
+    ctx.pending = PC_PENDING_IDLE;
+
+    /* Generation wrap UINT32_MAX -> 1, plus abort path with reply snapshot. */
     ctx.generation = UINT32_MAX;
     assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK && gen == 1U);
-    pc_abort_queued(&ctx);
+    assert(pc_abort_queued(NULL, 1U, &reply) == PC_STATUS_ERR_ARG);
+    assert(pc_abort_queued(&ctx, 1U, NULL) == PC_STATUS_ERR_ARG);
+    assert(pc_abort_queued(&ctx, 999U, &reply) == PC_STATUS_ERR_STATE);
+    assert(pc_abort_queued(&ctx, 1U, &reply) == PC_STATUS_OK);
     assert(ctx.pending == PC_PENDING_IDLE);
-    pc_abort_queued(NULL);
+    assert(reply.seq == 42U && reply.route == 7U && reply.status == PC_IPC_STATUS_ERR);
+    assert(pc_abort_queued(&ctx, 1U, &reply) == PC_STATUS_ERR_STATE);
 
     /* Deferred busy path + duplicate WAKE drop + ring failure cleanup. */
     assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK && gen == 2U);
@@ -96,14 +111,17 @@ static void test_setting_and_shooting_state_machine(void) {
     assert(pc_mark_deferred(&ctx) == 0U);
     assert(pc_event_step(&ctx, 1U, PC_WAKE_MAGIC) == PC_EV_ACTION_DROP);
     assert(pc_event_step(&ctx, 1U, 0U) == PC_EV_ACTION_RESERVE);
-    assert(pc_fail_reserve(&ctx) == PC_IPC_STATUS_ERR);
+    assert(pc_fail_reserve(&ctx, 99U, PC_EVENT_TAG, 2U, &reply) == PC_STATUS_ERR_STATE);
+    assert(pc_fail_reserve(&ctx, 42U, PC_EVENT_TAG, 2U, &reply) == PC_STATUS_OK);
     assert(ctx.pending == PC_PENDING_IDLE && ctx.active_enabled == 0U &&
            ctx.error == PC_ERR_DEFER_RING_FAIL);
+    assert(reply.seq == 42U && reply.route == 7U && reply.status == PC_IPC_STATUS_ERR);
 
     /* Ring fail directly from QUEUED. */
-    assert(pc_begin_shooting(&ctx, &sht_pkt, 7U, &gen) == PC_STATUS_OK);
-    assert(pc_fail_reserve(&ctx) == PC_IPC_STATUS_ERR);
+    assert(pc_begin_shooting(&ctx, &sht_pkt, 9U, &gen) == PC_STATUS_OK && gen == 3U);
+    assert(pc_fail_reserve(&ctx, 42U, PC_EVENT_TAG, 3U, &reply) == PC_STATUS_OK);
     assert(ctx.pending == PC_PENDING_IDLE && ctx.error == PC_ERR_RING_BUSY);
+    assert(reply.seq == 42U && reply.route == 9U && reply.status == PC_IPC_STATUS_ERR);
 
     /* Unready / bad magic guards. */
     ctx.ready = 0U;
@@ -112,9 +130,11 @@ static void test_setting_and_shooting_state_machine(void) {
     assert(pc_effective_window_ms(NULL) == 0U);
     assert(pc_event_step(NULL, 0U, 0U) == PC_EV_ACTION_DROP);
     assert(pc_mark_deferred(NULL) == 0U);
-    assert(pc_fail_reserve(NULL) == PC_IPC_STATUS_ERR);
-    assert(pc_complete_applied(NULL, 0U, 0U, 0U) == PC_STATUS_ERR_ARG);
-    assert(pc_complete_applied(&ctx, 0U, 0U, 0U) == PC_STATUS_ERR_STATE);
+    assert(pc_fail_reserve(NULL, 0U, 0U, 0U, &reply) == PC_STATUS_ERR_ARG);
+    assert(pc_fail_reserve(&ctx, 0U, 0U, 0U, NULL) == PC_STATUS_ERR_ARG);
+    assert(pc_fail_reserve(&ctx, 42U, PC_EVENT_TAG, 3U, &reply) == PC_STATUS_ERR_STATE);
+    assert(pc_complete_applied(NULL, 0U, 0U, 0U, &reply) == PC_STATUS_ERR_ARG);
+    assert(pc_complete_applied(&ctx, 0U, 0U, 0U, &reply) == PC_STATUS_ERR_STATE);
 }
 
 static void test_raw_pressure_and_frame_meta(void) {
@@ -156,16 +176,42 @@ static void test_tokens_pairs_and_fastoff(void) {
     assert(pc_token_slot_index(PC_HANDLE_BASE_VA, NULL) == PC_STATUS_ERR_ARG);
 
     pc_token_slot_t tok = {0U};
-    pc_token_publish(NULL, 1U, 2U);
-    pc_token_publish(&tok, 0x1000U, 0x55U);
-    /* Second owner must not overwrite existing token. */
-    pc_token_publish(&tok, 0x2000U, 0x66U);
+    /* Arg validation: NULL slot, zero owner, odd (misaligned) owner. */
+    assert(pc_token_reserve(NULL, 0x1000U, 0x55U) == PC_TOKEN_ERR_ARG);
+    assert(pc_token_reserve(&tok, 0U, 0x55U) == PC_TOKEN_ERR_ARG);
+    assert(pc_token_reserve(&tok, 0x1001U, 0x55U) == PC_TOKEN_ERR_ARG);
+    assert(pc_token_commit(NULL, 0x1000U, 0x55U) == PC_STATUS_ERR_ARG);
+    assert(pc_token_commit(&tok, 0U, 0x55U) == PC_STATUS_ERR_ARG);
+    assert(pc_token_commit(&tok, 0x1001U, 0x55U) == PC_STATUS_ERR_ARG);
+    assert(pc_token_claim(&tok, 0U, 0x55U) == 0U);
+    assert(pc_token_claim(&tok, 0x1001U, 0x55U) == 0U);
+
+    /* Two-phase reserve -> commit -> claim lifecycle. */
+    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_RESERVED);
+    /* Duplicate stage 4 while RESERVED reports ALREADY_OWNED. */
+    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_ALREADY_OWNED);
+    /* Different owner sees CONFLICT and does not overwrite. */
+    assert(pc_token_reserve(&tok, 0x2000U, 0x66U) == PC_TOKEN_CONFLICT);
+    /* Stage 6 MUST NOT claim an uncommitted (RESERVED) token. */
+    assert(pc_token_claim(&tok, 0x1000U, 0x55U) == 0U);
+    /* Wrong owner cannot commit. */
+    assert(pc_token_commit(&tok, 0x2000U, 0x66U) == PC_STATUS_ERR_STATE);
+    /* Owner commits after VDF finish. */
+    assert(pc_token_commit(&tok, 0x1000U, 0x55U) == PC_STATUS_OK);
+    /* Duplicate stage 4 after commit still reports ALREADY_OWNED. */
+    assert(pc_token_reserve(&tok, 0x1000U, 0x55U) == PC_TOKEN_ALREADY_OWNED);
+    /* Different owner still sees CONFLICT. */
+    assert(pc_token_reserve(&tok, 0x2000U, 0x66U) == PC_TOKEN_CONFLICT);
     assert(pc_token_claim(&tok, 0x2000U, 0x66U) == 0U);
+    /* Stage 6 claims committed token exactly once. */
     assert(pc_token_claim(&tok, 0x1000U, 0x55U) == 1U);
     assert(pc_token_claim(&tok, 0x1000U, 0x55U) == 0U);
-    pc_token_publish(&tok, 0x3000U, 0x77U);
+
+    /* Clear during RESERVED prevents stale commit resurrection. */
+    assert(pc_token_reserve(&tok, 0x3000U, 0x77U) == PC_TOKEN_RESERVED);
     pc_token_clear(&tok);
     pc_token_clear(NULL);
+    assert(pc_token_commit(&tok, 0x3000U, 0x77U) == PC_STATUS_ERR_STATE);
     assert(pc_token_claim(&tok, 0x3000U, 0x77U) == 0U);
     assert(pc_token_claim(NULL, 0U, 0U) == 0U);
 

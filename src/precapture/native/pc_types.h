@@ -13,10 +13,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A7_FIXED virtual addresses (must match src/looks/looktool/fixedarena.py). */
+/* A7_FIXED virtual addresses (injected from src/looks/looktool/fixedarena.py
+ * at target compile time; defaults kept in sync for host C unit tests). */
+#ifndef PC_CODE_BASE_VA
 #define PC_CODE_BASE_VA         0x02701000U
+#endif
+#ifndef PC_STATE_BASE_VA
 #define PC_STATE_BASE_VA        0x02880000U
+#endif
+#ifndef PC_STATE_SLOT_BYTES
 #define PC_STATE_SLOT_BYTES     0x00002000U
+#endif
 
 /* Protocol constants and time limits (milliseconds). */
 #define PC_CTX_MAGIC            0x43504231U /* 'CPB1' */
@@ -35,10 +42,20 @@
 #define PC_IPC_MAX_WINDOW_MS    1000U
 #define PC_TIME_TABLE_LEN       20U
 
-#define PC_TRIGGER_MIN          1U
-#define PC_TRIGGER_HALFPRESS    1U
-#define PC_TRIGGER_MAX          3U
-#define PC_TRIGGER_DEFAULT_MASK 0x10U
+/* Trigger domains:
+ * - AP menu index (0..2): 1 = half-press-only policy (PC_TRIGGER_MENU_HALFPRESS).
+ * - IPC wire trigger_code (1..3): menu_index + 1 (half-press = code 2).
+ * - CP hardware mask (G+0xF1 upper bits): code 1 -> 0x40, code 2 -> 0x10, code 3 -> 0x20.
+ *   Half-press (code 2 -> mask 0x10) OR enabled bit (0x01) yields G+0xF1 == 0x11.
+ */
+#define PC_TRIGGER_MIN              1U
+#define PC_TRIGGER_MENU_HALFPRESS   1U
+#define PC_TRIGGER_HALFPRESS        PC_TRIGGER_MENU_HALFPRESS
+#define PC_TRIGGER_MAX              3U
+#define PC_TRIGGER_DEFAULT_MASK     0x10U
+
+/* Bit 0 of aligned frame VA marks an in-progress (uncommitted) VDF token slot. */
+#define PC_TOKEN_RESERVING_BIT      1U
 
 /* Native CP frame handle pool (500 handles of 68 bytes starting at 0x01A31F4C). */
 #define PC_HANDLE_BASE_VA       0x01A31F4CU
@@ -65,8 +82,16 @@ typedef enum {
     PC_PENDING_IDLE = 0U,
     PC_PENDING_QUEUED = 1U,
     PC_PENDING_APPLIED = 2U,
-    PC_PENDING_DEFERRED = 3U
+    PC_PENDING_DEFERRED = 3U,
+    PC_PENDING_CLAIMING = 4U
 } pc_pending_t;
+
+typedef enum {
+    PC_TOKEN_RESERVED = 0,
+    PC_TOKEN_ALREADY_OWNED = 1,
+    PC_TOKEN_CONFLICT = 2,
+    PC_TOKEN_ERR_ARG = 3
+} pc_token_reserve_t;
 
 typedef enum {
     PC_ERR_NONE = 0U,
@@ -136,6 +161,13 @@ typedef struct {
 } pc_shooting_pkt_t;
 
 typedef struct {
+    uint32_t seq;
+    uint32_t route;
+    uint16_t cmd;
+    uint16_t status;
+} pc_reply_t;
+
+typedef struct {
     uint32_t stage;
     uint32_t capture_type;
     uint32_t mode_flag;
@@ -159,6 +191,7 @@ _Static_assert(sizeof(pc_arena_state_t) == 0x1000U, "pc_arena_state_t must fit 4
 _Static_assert(sizeof(pc_arena_state_t) <= PC_STATE_SLOT_BYTES, "arena fits state slot");
 _Static_assert(sizeof(pc_setting_pkt_t) == 16U, "setting packet wire size");
 _Static_assert(sizeof(pc_shooting_pkt_t) == 12U, "shooting packet wire size");
+_Static_assert(sizeof(pc_reply_t) == 12U, "pc_reply_t snapshot size");
 _Static_assert(PC_DEFAULT_WINDOW_MS >= PC_MIN_WINDOW_MS &&
                PC_DEFAULT_WINDOW_MS <= PC_MAX_WINDOW_MS, "default window in bounds");
 

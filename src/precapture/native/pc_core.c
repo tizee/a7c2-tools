@@ -21,10 +21,12 @@ static const uint32_t PC_TIME_TABLE_MS[PC_TIME_TABLE_LEN] = {
     100U, 200U, 300U, 400U, 500U, 600U, 700U, 800U, 900U, 1000U
 };
 
+/* Map IPC wire trigger_code (1..3, i.e. AP menu index + 1) to CP hardware G+0xF1 mask.
+ * AP half-press-only policy selects menu index 1 -> IPC code 2 -> CP mask 0x10. */
 static const uint32_t PC_TRIGGER_MASKS[PC_TRIGGER_MAX] = {
-    0x40U, /* code 1: half-press */
-    0x10U, /* code 2: AF-ON */
-    0x20U  /* code 3: both */
+    0x40U, /* IPC code 1 (menu index 0) */
+    0x10U, /* IPC code 2 (menu index 1: half-press-only default) */
+    0x20U  /* IPC code 3 (menu index 2) */
 };
 
 /* Exact reciprocal of 17 mod 2^32 for division by 68 without __aeabi_uidiv. */
@@ -36,6 +38,8 @@ static const uint32_t PC_TRIGGER_MASKS[PC_TRIGGER_MAX] = {
 /* Static prototypes. */
 static uint64_t pc_pack_u32_pair(uint32_t low, uint32_t high);
 static uint32_t pc_raw_weight(uint32_t format_id);
+static pc_status_t pc_release_with_reply(pc_ctx_t *ctx, uint32_t expected_pending,
+                                         uint16_t status_word, pc_reply_t *out_reply);
 
 /* Public definitions. */
 
@@ -91,20 +95,23 @@ pc_status_t pc_apply_setting(pc_ctx_t *ctx, const pc_setting_pkt_t *pkt) {
     if (ctx == NULL || pkt == NULL) {
         return PC_STATUS_ERR_ARG;
     }
-    if (__atomic_load_n(&ctx->pending, __ATOMIC_ACQUIRE) != PC_PENDING_IDLE) {
-        __atomic_store_n(&ctx->error, PC_ERR_BAD_SETTING, __ATOMIC_RELEASE);
+    uint32_t expected = PC_PENDING_IDLE;
+    if (!__atomic_compare_exchange_n(&ctx->pending, &expected, PC_PENDING_CLAIMING, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         return PC_STATUS_ERR_BUSY;
     }
     if (pkt->kind != PC_IPC_KIND_CMD || pkt->cmd != PC_IPC_CMD_SETTING ||
         pkt->window_ms < PC_MIN_WINDOW_MS || pkt->window_ms > PC_IPC_MAX_WINDOW_MS ||
         pc_trigger_mask_from_code(pkt->trigger_code, &mask) != PC_STATUS_OK) {
-        __atomic_store_n(&ctx->error, PC_ERR_BAD_SETTING, __ATOMIC_RELEASE);
+        ctx->error = PC_ERR_BAD_SETTING;
+        __atomic_store_n(&ctx->pending, PC_PENDING_IDLE, __ATOMIC_RELEASE);
         return PC_STATUS_ERR_ARG;
     }
     ctx->staged_trigger = mask;
     ctx->staged_ms = pkt->window_ms;
-    __atomic_store_n(&ctx->error, PC_ERR_NONE, __ATOMIC_RELEASE);
+    ctx->error = PC_ERR_NONE;
     PC_ASSERT(ctx->staged_ms >= PC_MIN_WINDOW_MS && ctx->staged_ms <= PC_IPC_MAX_WINDOW_MS);
+    __atomic_store_n(&ctx->pending, PC_PENDING_IDLE, __ATOMIC_RELEASE);
     return PC_STATUS_OK;
 }
 
@@ -119,7 +126,9 @@ pc_status_t pc_begin_shooting(pc_ctx_t *ctx, const pc_shooting_pkt_t *pkt,
     if (ctx->magic != PC_CTX_MAGIC || __atomic_load_n(&ctx->ready, __ATOMIC_ACQUIRE) != 1U) {
         return PC_STATUS_ERR_STATE;
     }
-    if (__atomic_load_n(&ctx->pending, __ATOMIC_ACQUIRE) != PC_PENDING_IDLE) {
+    uint32_t expected = PC_PENDING_IDLE;
+    if (!__atomic_compare_exchange_n(&ctx->pending, &expected, PC_PENDING_CLAIMING, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         return PC_STATUS_ERR_BUSY;
     }
     ctx->route = route;
@@ -139,12 +148,15 @@ pc_status_t pc_begin_shooting(pc_ctx_t *ctx, const pc_shooting_pkt_t *pkt,
     return PC_STATUS_OK;
 }
 
-void pc_abort_queued(pc_ctx_t *ctx) {
-    if (ctx == NULL) {
-        return;
+pc_status_t pc_abort_queued(pc_ctx_t *ctx, uint32_t generation, pc_reply_t *out_reply) {
+    if (ctx == NULL || out_reply == NULL) {
+        return PC_STATUS_ERR_ARG;
     }
-    PC_ASSERT(__atomic_load_n(&ctx->pending, __ATOMIC_RELAXED) == PC_PENDING_QUEUED);
-    __atomic_store_n(&ctx->pending, PC_PENDING_IDLE, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&ctx->pending, __ATOMIC_ACQUIRE) != PC_PENDING_QUEUED ||
+        ctx->generation != generation) {
+        return PC_STATUS_ERR_STATE;
+    }
+    return pc_release_with_reply(ctx, PC_PENDING_QUEUED, (uint16_t)PC_IPC_STATUS_ERR, out_reply);
 }
 
 uint32_t pc_event_matches(const pc_ctx_t *ctx, uint32_t ev_seq,
@@ -189,24 +201,30 @@ uint32_t pc_mark_deferred(pc_ctx_t *ctx) {
     return 1U;
 }
 
-uint32_t pc_fail_reserve(pc_ctx_t *ctx) {
-    if (ctx == NULL) {
-        return PC_IPC_STATUS_ERR;
+pc_status_t pc_fail_reserve(pc_ctx_t *ctx, uint32_t ev_seq,
+                            uint32_t ev_tag, uint32_t ev_gen,
+                            pc_reply_t *out_reply) {
+    if (ctx == NULL || out_reply == NULL) {
+        return PC_STATUS_ERR_ARG;
     }
     uint32_t pend = __atomic_load_n(&ctx->pending, __ATOMIC_ACQUIRE);
+    if ((pend != PC_PENDING_QUEUED && pend != PC_PENDING_DEFERRED) ||
+        pc_event_matches(ctx, ev_seq, ev_tag, ev_gen) == 0U) {
+        return PC_STATUS_ERR_STATE;
+    }
     if (pend == PC_PENDING_DEFERRED) {
         ctx->error = PC_ERR_DEFER_RING_FAIL;
         ctx->active_enabled = 0U;
     } else {
         ctx->error = PC_ERR_RING_BUSY;
     }
-    __atomic_store_n(&ctx->pending, PC_PENDING_IDLE, __ATOMIC_RELEASE);
-    return PC_IPC_STATUS_ERR;
+    return pc_release_with_reply(ctx, pend, (uint16_t)PC_IPC_STATUS_ERR, out_reply);
 }
 
 pc_status_t pc_complete_applied(pc_ctx_t *ctx, uint32_t ev_seq,
-                                uint32_t ev_tag, uint32_t ev_gen) {
-    if (ctx == NULL) {
+                                uint32_t ev_tag, uint32_t ev_gen,
+                                pc_reply_t *out_reply) {
+    if (ctx == NULL || out_reply == NULL) {
         return PC_STATUS_ERR_ARG;
     }
     if (__atomic_load_n(&ctx->pending, __ATOMIC_ACQUIRE) != PC_PENDING_APPLIED) {
@@ -215,8 +233,7 @@ pc_status_t pc_complete_applied(pc_ctx_t *ctx, uint32_t ev_seq,
     if (pc_event_matches(ctx, ev_seq, ev_tag, ev_gen) == 0U) {
         return PC_STATUS_ERR_STATE;
     }
-    __atomic_store_n(&ctx->pending, PC_PENDING_IDLE, __ATOMIC_RELEASE);
-    return PC_STATUS_OK;
+    return pc_release_with_reply(ctx, PC_PENDING_APPLIED, (uint16_t)PC_IPC_STATUS_OK, out_reply);
 }
 
 uint32_t pc_effective_window_ms(const pc_ctx_t *ctx) {
@@ -276,25 +293,49 @@ pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index) {
     return PC_STATUS_OK;
 }
 
-void pc_token_publish(pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
-    if (slot == NULL) {
-        return;
+pc_token_reserve_t pc_token_reserve(pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
+    if (slot == NULL || owner == 0U || (owner & PC_TOKEN_RESERVING_BIT) != 0U) {
+        return PC_TOKEN_ERR_ARG;
     }
-    uint64_t desired = pc_pack_u32_pair(owner, tag);
+    uint64_t reserved = pc_pack_u32_pair(owner | PC_TOKEN_RESERVING_BIT, tag);
+    uint64_t ready = pc_pack_u32_pair(owner, tag);
     for (uint32_t spin = 0U; spin < PC_ATOMIC_MAX_SPINS; ++spin) {
         uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
-        if (current != 0U) {
-            return;
+        if (current == ready || current == reserved) {
+            return PC_TOKEN_ALREADY_OWNED;
         }
-        if (__atomic_compare_exchange_n(&slot->packed, &current, desired, 0,
+        if (current != 0U) {
+            return PC_TOKEN_CONFLICT;
+        }
+        if (__atomic_compare_exchange_n(&slot->packed, &current, reserved, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            return;
+            return PC_TOKEN_RESERVED;
         }
     }
+    return PC_TOKEN_CONFLICT;
+}
+
+pc_status_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
+    if (slot == NULL || owner == 0U || (owner & PC_TOKEN_RESERVING_BIT) != 0U) {
+        return PC_STATUS_ERR_ARG;
+    }
+    uint64_t expected = pc_pack_u32_pair(owner | PC_TOKEN_RESERVING_BIT, tag);
+    uint64_t ready = pc_pack_u32_pair(owner, tag);
+    for (uint32_t spin = 0U; spin < PC_ATOMIC_MAX_SPINS; ++spin) {
+        uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
+        if (current != expected) {
+            return PC_STATUS_ERR_STATE;
+        }
+        if (__atomic_compare_exchange_n(&slot->packed, &current, ready, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return PC_STATUS_OK;
+        }
+    }
+    return PC_STATUS_ERR_STATE;
 }
 
 uint32_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner, uint32_t tag) {
-    if (slot == NULL) {
+    if (slot == NULL || owner == 0U || (owner & PC_TOKEN_RESERVING_BIT) != 0U) {
         return 0U;
     }
     uint64_t expected = pc_pack_u32_pair(owner, tag);
@@ -414,4 +455,24 @@ static uint32_t pc_raw_weight(uint32_t format_id) {
     default:
         return 0U;
     }
+}
+
+/* Snapshot immutable reply fields while still owning expected_pending, then
+ * release pending -> IDLE in a single ACQ_REL CAS commit point. */
+static pc_status_t pc_release_with_reply(pc_ctx_t *ctx, uint32_t expected_pending,
+                                         uint16_t status_word, pc_reply_t *out_reply) {
+    PC_ASSERT(ctx != NULL && out_reply != NULL);
+    pc_reply_t snap = {
+        .seq = ctx->seq,
+        .route = ctx->route,
+        .cmd = (uint16_t)ctx->pid,
+        .status = status_word
+    };
+    uint32_t expected = expected_pending;
+    if (!__atomic_compare_exchange_n(&ctx->pending, &expected, PC_PENDING_IDLE, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return PC_STATUS_ERR_STATE;
+    }
+    *out_reply = snap;
+    return PC_STATUS_OK;
 }

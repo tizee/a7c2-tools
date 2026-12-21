@@ -107,12 +107,8 @@ static void send_reply_words(uint16_t cmd, uint32_t seq, uint32_t status, uint32
     native_cp_send(pkt, 12U, route);
 }
 
-static void send_reply_ctx(pc_ctx_t *ctx, uint32_t status) {
-    uint16_t cmd = (uint16_t)ctx->pid;
-    uint32_t seq = ctx->seq;
-    uint32_t route = ctx->route;
-    __atomic_store_n(&ctx->pending, PC_PENDING_IDLE, __ATOMIC_RELEASE);
-    send_reply_words(cmd, seq, status, route);
+static void send_reply(const pc_reply_t *reply) {
+    send_reply_words(reply->cmd, reply->seq, reply->status, reply->route);
 }
 
 static void read_frame_meta(uintptr_t handle, pc_frame_meta_t *out) {
@@ -150,8 +146,10 @@ uint32_t pc_cp_shooting_entry(const pc_shooting_pkt_t *pkt, uint32_t caller_lr) 
     }
     uint32_t ev[8] = {0U, CP_EVENT_CODE_8206, pkt->seq, PC_EVENT_TAG, gen, 0U, 0U, 0U};
     if (native_cp_enqueue(ctx, CP_ENQUEUE_TARGET, ev, 32U) != 0U) {
-        pc_abort_queued(ctx);
-        send_reply_words(pkt->cmd, pkt->seq, PC_IPC_STATUS_ERR, route);
+        pc_reply_t reply = {0};
+        if (pc_abort_queued(ctx, gen, &reply) == PC_STATUS_OK) {
+            send_reply(&reply);
+        }
     }
     return 1U;
 }
@@ -203,8 +201,10 @@ uint32_t pc_cp_event_entry_impl(const uint32_t *ev, const uint32_t *capcon) {
         return 1U;
     }
     if (native_cp_reserve_ring((void *)(uintptr_t)capcon[1], ev) != 0U) {
-        uint32_t err_code = pc_fail_reserve(ctx);
-        send_reply_ctx(ctx, err_code);
+        pc_reply_t reply = {0};
+        if (pc_fail_reserve(ctx, ev[1], ev[2], ev[3], &reply) == PC_STATUS_OK) {
+            send_reply(&reply);
+        }
         return 1U;
     }
     if (pc_mark_deferred(ctx) != 0U) {
@@ -215,9 +215,9 @@ uint32_t pc_cp_event_entry_impl(const uint32_t *ev, const uint32_t *capcon) {
 }
 
 void pc_cp_event_done_impl(const uint32_t *ev) {
-    pc_ctx_t *ctx = &pc_arena()->ctx;
-    if (pc_complete_applied(ctx, ev[1], ev[2], ev[3]) == PC_STATUS_OK) {
-        send_reply_words((uint16_t)ctx->pid, ctx->seq, PC_IPC_STATUS_OK, ctx->route);
+    pc_reply_t reply = {0};
+    if (pc_complete_applied(&pc_arena()->ctx, ev[1], ev[2], ev[3], &reply) == PC_STATUS_OK) {
+        send_reply(&reply);
     }
 }
 
@@ -295,11 +295,47 @@ void pc_cp_raw_pressure_impl(uintptr_t owner) {
     }
 }
 
+static uint32_t cp_try_early_vdf(uintptr_t handle) {
+    pc_frame_meta_t meta = {0};
+    read_frame_meta(handle, &meta);
+    if (pc_is_precache_frame(&meta) == 0U || (rd_u8(CP_VDF_GATE_VA) & 1U) != 0U) {
+        return 0U;
+    }
+    uint32_t vdf_st = rd_u32(CP_VDF_STATE_VA);
+    uint32_t idx = 0U;
+    if (vdf_st < 3U || vdf_st > 4U || pc_token_slot_index((uint32_t)handle, &idx) != PC_STATUS_OK) {
+        return 0U;
+    }
+    uintptr_t frame = (uintptr_t)rd_u32(handle);
+    if (frame == 0U || (frame & PC_TOKEN_RESERVING_BIT) != 0U) {
+        return 0U;
+    }
+    uintptr_t dev = (uintptr_t)native_cp_device_state_getter();
+    uintptr_t vtbl = (dev != 0U) ? (uintptr_t)rd_u32(dev) : 0U;
+    uintptr_t finish_va = (vtbl != 0U) ? (uintptr_t)rd_u32(vtbl + 0x1CU) : 0U;
+    if (finish_va == 0U) {
+        return 0U;
+    }
+    uint32_t tag = rd_u32(frame + 0x208U);
+    pc_token_slot_t *slot = &pc_arena()->tokens[idx];
+    pc_token_reserve_t res = pc_token_reserve(slot, (uint32_t)frame, tag);
+    if (res == PC_TOKEN_ALREADY_OWNED) {
+        return 1U;
+    }
+    if (res != PC_TOKEN_RESERVED) {
+        return 0U;
+    }
+    typedef void (*vdf_finish_fn)(void *self);
+    ((vdf_finish_fn)finish_va)((void *)dev);
+    (void)pc_token_commit(slot, (uint32_t)frame, tag);
+    return 1U;
+}
+
 /* Returns 0=original, 1=early VDF handled (return 0), 2=late job resume. */
 uint32_t pc_cp_capture_done_impl(uintptr_t handle) {
     uint32_t stage = rd_u32(handle + 0x20U);
-    uint32_t idx = 0U;
     if (stage == 6U) {
+        uint32_t idx = 0U;
         uintptr_t frame = (uintptr_t)rd_u32(handle);
         uint32_t tag = rd_u32(frame + 0x208U);
         if (pc_token_slot_index((uint32_t)handle, &idx) == PC_STATUS_OK &&
@@ -311,28 +347,7 @@ uint32_t pc_cp_capture_done_impl(uintptr_t handle) {
     if (stage != 4U) {
         return 0U;
     }
-    pc_frame_meta_t meta;
-    read_frame_meta(handle, &meta);
-    if (pc_is_precache_frame(&meta) == 0U) {
-        return 0U;
-    }
-    if ((rd_u8(CP_VDF_GATE_VA) & 1U) != 0U) {
-        return 0U;
-    }
-    uint32_t vdf_st = rd_u32(CP_VDF_STATE_VA);
-    if (vdf_st < 3U || vdf_st > 4U) {
-        return 0U;
-    }
-    typedef void (*vdf_finish_fn)(void);
-    uintptr_t dev = (uintptr_t)native_cp_device_state_getter();
-    uintptr_t vtbl = (uintptr_t)rd_u32(dev);
-    ((vdf_finish_fn)(uintptr_t)rd_u32(vtbl + 0x1CU))();
-    if (pc_token_slot_index((uint32_t)handle, &idx) == PC_STATUS_OK) {
-        uintptr_t frame = (uintptr_t)rd_u32(handle);
-        uint32_t tag = rd_u32(frame + 0x208U);
-        pc_token_publish(&pc_arena()->tokens[idx], (uint32_t)frame, tag);
-    }
-    return 1U;
+    return cp_try_early_vdf(handle);
 }
 
 void pc_cp_pool_alloc_clear_impl(uint32_t pool_va, uint32_t handle_va) {

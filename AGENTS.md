@@ -11,7 +11,7 @@
 - **核心离线校验命令**（改完代码后按改动范围执行，严禁跳过）：
   - 桌面与离线单测：`PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest dev/desktop/test_firmware_features.py dev/desktop/test_fixed_bank_gamma.py dev/desktop/test_precapture_native.py dev/desktop/test_precapture_integration.py dev/offline_audit -q`
   - 原生 C 审计（ASan/UBSan + 覆盖率 + AArch64 语法）：`bash dev/offline_audit/check_native.sh`
-  - 形式化状态机（`Recovery.tla`、`TrustWrite.tla`、`Precapture.tla`）：`warpspec check dev/offline_audit/<Model>.tla dev/offline_audit/<Model>.cfg`
+  - 形式化状态机（`Recovery.tla`、`TrustWrite.tla`、`Precapture.tla`、`PrecaptureVdf.tla`）：`warpspec check dev/offline_audit/<Model>.tla dev/offline_audit/<Model>.cfg`
   - 文档链接与隐私审计：`.venv/bin/python dev/release/check_publication.py`
 
 ## 架构与原生代码规范

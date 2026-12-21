@@ -115,17 +115,90 @@ def test_single_source_of_truth_state_init_and_allocator_relink(tmp_path, monkey
     assert len(c_bytes) == 64
     assert c_bytes == initial_state_bytes(), 'Python initial_state_bytes() diverged from C pc_ctx_init()'
 
-    # Shifting fixedarena.CODE_SLOTS['precapture'] must relink CP ELF at the new allocator VA.
+    # Shifting both CODE_SLOTS and STATE_SLOTS must relink CP ELF AND route fixedregion boot copier.
     monkeypatch.setitem(fixedarena.CODE_SLOTS, 'precapture', (0x2000, 0x4000))
+    monkeypatch.setitem(fixedarena.STATE_SLOTS, 'precapture', (0x2000, 0x2000))
     compile_precapture.cache_clear()
     try:
         relinked = compile_precapture()
         expected_va, expected_cap = fixedarena.slot_code_va('precapture')
+        expected_state_va, _ = fixedarena.slot_state_va('precapture')
         assert expected_va == fixedlayout.CODE_START + 0x2000
+        assert expected_state_va == fixedlayout.STATE_START + 0x2000
         assert relinked['cp']['va'] == expected_va
         assert len(relinked['cp']['bytes']) <= expected_cap
         assert all(expected_va <= va < expected_va + len(relinked['cp']['bytes'])
                    for va in relinked['cp']['symbols'].values())
+
+        # Finding 9: Execute actual fixedregion ARM boot copier stub in Unicorn with non-zero state VA.
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
+
+        cp = bytearray(0x1140B80)
+        struct.pack_into('<3I', cp, 0x20124, 0, fixedarena.STOCK_TEXT_LEN, fixedarena.TEXT_BASE_VA)
+        struct.pack_into('<3I', cp, 0x20130, 0xB08000, 0x496B84, 0xC30000)
+        struct.pack_into('<3I', cp, 0x2013C, 0xF9F000, 0x141B80, 0x10C7000)
+        struct.pack_into('<3I', cp, 0x20148, 0x10E2000, 0x97BF5C, 0x120A000)
+        struct.pack_into('<3I', cp, 0x20154, 0, 0x4000, 0x1B88000)
+        struct.pack_into('<3I', cp, 0x20160, 0, 0x8000, 0x1B8C000)
+        asm = fixedregion._assembler()
+        cp[0x1083A0 - fixedregion.BASE:0x1083A4 - fixedregion.BASE] = asm(['bl 0x108974'], 0x1083A0)
+        cp[0x108520 - fixedregion.BASE:0x108524 - fixedregion.BASE] = asm(['bl 0x108768'], 0x108520)
+        cp[0x6314A8 - fixedregion.BASE:0x6314C0 - fixedregion.BASE] = asm(
+            fixedregion._value('r2', fixedregion.TABLE_SOURCE_VA) + ['str r2,[r0]', 'mov r0,#19', 'str r0,[r1]', 'bx lr'],
+            0x6314A8,
+        )
+        cp[0x6314C0 - fixedregion.BASE:0x6314D0 - fixedregion.BASE] = asm(
+            ['mov r2,#0', 'str r2,[r0]', 'str r2,[r1]', 'bx lr'],
+            0x6314C0,
+        )
+        struct.pack_into('<5I', cp, fixedregion.TABLE_SOURCE_VA - fixedregion.BASE + 20 * 4, 0x128000, 0x29D8000, 2, 0, 0x128000)
+        struct.pack_into('<5I', cp, fixedregion.TABLE_SOURCE_VA - fixedregion.BASE + 20 * 5, fixedlayout.REGION_END, 0x900000, 0, 0, 0)
+        staged, _ = fixedarena.ensure_retained_text(bytes(cp))
+        code_blob, _ = fixedarena.compose_code({'precapture': relinked['cp']['bytes']})
+        cp_fixed, report = fixedregion.prepare(
+            staged, code_blob, b'', state_init=initial_state_bytes(), state_init_va=expected_state_va
+        )
+        assert report['state_init'] == [expected_state_va, 64]
+
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.mem_map(0x00108000, 0x20000)  # BOOT_STUB + SOURCE_CODE_START..SOURCE_CODE_END
+        uc.mem_write(0x00108000, cp_fixed[:0x20000])
+        uc.mem_map(fixedlayout.REGION_START, fixedlayout.REGION_END - fixedlayout.REGION_START)
+        uc.mem_map(0x03000000, 0x10000)  # stack + stop
+        stop_va = 0x0300F000
+        # Seed non-zero sentinel at STATE_START to confirm bzero clears it and copy targets +0x2000 only
+        uc.mem_write(fixedlayout.STATE_START, b'\xEE' * 64)
+
+        def on_boot_helper(u, addr, size, _):
+            if addr == 0x00108974:  # stock early init
+                u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+            elif addr == 0x00108C54:  # bzero(r0, r1)
+                dst, n = u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)
+                u.mem_write(dst, bytes(n))
+                u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+            elif addr == 0x00108A04:  # memcpy(r0, r1, r2)
+                dst, src, n = u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1), u.reg_read(UC_ARM_REG_R2)
+                u.mem_write(dst, bytes(u.mem_read(src, n)))
+                u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        uc.hook_add(UC_HOOK_CODE, on_boot_helper)
+        uc.reg_write(UC_ARM_REG_SP, 0x03008000)
+        uc.reg_write(UC_ARM_REG_LR, stop_va)
+        uc.emu_start(report['copy_entry'], stop_va, count=2000)
+        assert uc.reg_read(UC_ARM_REG_PC) == stop_va
+        assert bytes(uc.mem_read(fixedlayout.STATE_START, 64)) == bytes(64)
+        assert bytes(uc.mem_read(expected_state_va, 64)) == initial_state_bytes()
+        assert bytes(uc.mem_read(expected_va, len(relinked['cp']['bytes']))) == relinked['cp']['bytes']
+
+        # Execute relinked cp_time_config (Thumb) against the relocated state at 0x02882000
+        ctrl_va = 0x03001000
+        uc.mem_write(ctrl_va, bytes(40))
+        uc.reg_write(UC_ARM_REG_R0, ctrl_va)
+        uc.reg_write(UC_ARM_REG_SP, 0x03008000)
+        uc.reg_write(UC_ARM_REG_LR, stop_va | 1)
+        uc.emu_start(relinked['cp']['symbols']['cp_time_config'] | 1, stop_va, count=2000)
+        assert struct.unpack('<2I', uc.mem_read(ctrl_va + 20, 8)) == (0, 500)
     finally:
         monkeypatch.undo()
         compile_precapture.cache_clear()

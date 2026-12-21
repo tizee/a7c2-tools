@@ -45,7 +45,7 @@ CP 虚拟地址空间 (cpapp-b.bin, VA = file_offset + 0x00108000)
 └── A7_FIXED 4 MiB 独立保留区 (fixedregion.py 启动映射, 类型 3 命名子区)
     ├── 0x02700000..0x02880000  [RX, 1.5 MiB] 代码区 (文件源窗 cp[0xA400..0x20000] = 89 KiB)
     │   ├── 0x02700000..0x02701000  fixed_looks reader (~1,016 B)
-    │   └── 0x02701000..0x02705000  precapture CP C11 + 极薄汇编桩 (~5,220 B)
+    │   └── 0x02701000..0x02705000  precapture CP C11 + 极薄汇编桩 (16 KiB 槽位，由 fixedarena 注入链接基址)
     ├── 0x02880000..0x02A80000  [RW/XN, 2 MiB] 运行时状态区 (单核启动桩先清零再拷 64B state_init)
     │   ├── 0x02880000..0x02880040  pc_ctx_t (64 B, magic='CPB1', ready=1, default=500ms)
     │   ├── 0x02880040..0x02880FE0  pc_token_slot_t[500] (4,000 B, 64 位原子 VDF 令牌)
@@ -104,7 +104,7 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
 ### 运行时抓拍与防泄漏钩子
 
 - **`cp_prequeue_*`（`0x00481B52/66/76`）**：拦截 `capture_type == 2`（预缓存帧），改走原生 `timeshift_queue`（`0x00B15D99`），避免在半按阶段错误触发写卡通知或低分辨率别名冲突。
-- **`cp_capture_done_token`（`0x00B15EA0`）+ `cp_pool_allocate_clear`（`0x00B0989C`）**：阶段 4 先校验句柄池、目标对象与虚表并执行两阶段 64 位原子预占（`pc_token_reserve`：`0 -> (owner|1, tag)`），独占成功后按原厂 C++ 虚成员 ABI（`r0 = dev`）调用 VDF `finish((void *)dev)`，再提交为就绪态（`pc_token_commit`：`(owner|1, tag) -> (owner, tag)`）；重复阶段 4 直接跳过，非法句柄或槽冲突回退原生路径；阶段 6 仅认领已提交令牌（`pc_token_claim`）后跳过 VDF 走原生 job 打包；句柄重新分配时清零槽位防旧令牌串用。
+- **`cp_capture_done_token`（`0x00B15EA0`）+ `cp_pool_allocate_clear`（`0x00B0989C`）**：先校验句柄池与 4 字节对齐非空 `frame` 快照，再用 5 态 64 位原子令牌（`EMPTY / RESERVED / HANDOFF / READY / CONSUMED`）跟踪该帧 VDF 生命周期：阶段 4 先查已持有短路（防 gate 变化后重复进入原生 VDF），再独占 `RESERVED` 按原厂虚成员 ABI（`r0 = dev`）执行 `finish((void *)dev)`，最后 `pc_token_commit` 提交为 `READY`（或遇 `HANDOFF` 直接转 `CONSUMED` 并返回 `2U` 补发 job）；阶段 6 认领 `READY -> CONSUMED` 跳过 VDF 打包 job、遇 `RESERVED -> HANDOFF` 委托阶段 4 收尾（不自旋、不抢跑 job、不重复 VDF）、遇 `HANDOFF / CONSUMED` 直接返回避免重复执行；句柄重新分配时清零槽位防旧令牌串用。
 - **`precache_exposure_filter`（`0x00B17422`）**：复用同一纯函数 `pc_is_precache_frame()` 抑制预缓存帧触发存取红灯。
 - **`raw_pressure_owner`（`0x00B11F46`）**：在 `native_cp_prune` 之后检查 RAW 池压力，防止未压缩 RAW 长时间半按把缓冲打爆。
 - **`pair_mark` / `pair_stop_*` / `pair_fallback`（`0x00458AC4/E7C/EE2`, `0x00AE23DA`）**：用 64 位原子 CAS 维护 `(owner, bitmap[0..12])` 接收器配对状态，修复四核 SMP 并发竞争与松键后残余接收器泄漏。
@@ -124,7 +124,8 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
 | `src/precapture/patch.py` | AP/CP 文件级预像校验补丁、跳板拼装、64 B `state_init` 与精确逆向自检 |
 | `src/desktopapp/firmwarefeatures.py` | 组合依赖校验、电子快门自定义声音互斥门控、`Composition` 单字节冲突检查 |
 | `dev/offline_audit/test_precapture_core.c` | 宿主机 ASan+UBSan+`llvm-cov` C11 单元测试（由 `check_native.sh` 执行） |
-| `dev/offline_audit/Precapture.tla`, `.cfg` | AP↔CP 协议与 `fastoff`/模式退出不变量的 TLA+ 模型（`warpspec` 检验） |
+| `dev/offline_audit/Precapture.tla`, `.cfg` | AP↔CP 协议、并发抢占与延迟/旧 generation 事件过滤的 TLA+ 模型（`warpspec` + `TLC`） |
+| `dev/offline_audit/PrecaptureVdf.tla`, `.cfg` | 5 态 VDF 令牌生命周期与跨核阶段 4/6/重分配交错的独立 TLA+ 模型（`warpspec` + `TLC`） |
 | `dev/desktop/test_precapture_native.py` | Unicorn ARMv7-A/AArch64 指令级执行、callee-saved 寄存器与栈平衡测试 |
 | `dev/desktop/test_precapture_integration.py` | 共享 `A7_FIXED` 底座、独立/共存构建与逆向回退集成测试 |
 
@@ -140,6 +141,7 @@ bash dev/offline_audit/check_native.sh
 
 # 2. TLA+ 状态机形式化验证（需 warpspec 或 TLC）
 warpspec check dev/offline_audit/Precapture.tla dev/offline_audit/Precapture.cfg
+warpspec check dev/offline_audit/PrecaptureVdf.tla dev/offline_audit/PrecaptureVdf.cfg
 
 # 3. Unicorn ARM/ARM64 ABI 与集成测试
 PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
@@ -157,10 +159,10 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 ### 已完成离线证据 vs 未完成实机验收
 
 - **已验证（离线）**：
-  - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（27/27）、97.69% 行覆盖（380/389），包含 `PC_PENDING_CLAIMING` 生产者 CAS 互斥、不可变 `pc_reply_t` 单点释放快照与两阶段三态 VDF 令牌。
-  - `Precapture.tla` 全状态空间检验通过（`warpspec` 与 `TLC` 双引擎一致：788 生成状态、300 独立状态、深度 14，0 反例），覆盖 `Capture/Release/Send` 拆分交错与 `ReplyMatchesRequest`、`NoLostPending`、`NoDuplicateReply`、`NoStaleCompletion` 不变量，并通过旧缺陷双突变测试复现反例。
-  - Unicorn 对实际编译产物实测确认 `time_idx=14 -> 500ms`、AF-ON 归一半按、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离，以及全部 6 类 VDF 令牌生命周期场景均通过。
-  - 官方 2.01 生产组合矩阵（独立预拍、预拍+外观+FL23、预拍+外观+FL23+竖屏+白平衡+机械快门声）全部通过 `firmwarefeatures.compose()`、`Composition` 零冲突检查、`fixedbankcode.inspect()`、`WBI2 -> WBI3` 单字节审计以及 Python/C `pc_ctx_init()` 64 字节逐字节一致与 `fixedarena` 重定位校验。
+  - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（30/30）、96.97% 行覆盖（416/429），包含 `PC_PENDING_CLAIMING` 生产者 CAS 互斥、不可变 `pc_reply_t` 单点释放快照与 5 态 VDF 令牌生命周期。
+  - `Precapture.tla`（11,273 生成状态、2,940 独立状态、深度 23）与 `PrecaptureVdf.tla`（344 生成状态、102 独立状态、深度 11）在 `warpspec` 与 `TLC` 双引擎下 0 反例通过，并对回包串号、重复释放、旧 generation 事件、旧 `READY -> EMPTY` 清除与 `RESERVED` 抢跑 5 类缺陷完成突变测试复现。
+  - Unicorn 对实际编译产物及官方 2.01 `0x00B15EA4..0x00B15EB2` 原生 continuation 实测确认：`time_idx=14 -> 500ms`、AF-ON 归一半按、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离、5 态 VDF 令牌（重复阶段 6、进行中 `RESERVED` 委托、gate 变化后重复阶段 4）以及 `frame` 空指针/非 4 字节对齐前置保护均通过。
+  - 官方 2.01 生产组合矩阵（独立预拍、预拍+外观+FL23、预拍+外观+FL23+竖屏+白平衡+机械快门声）全部通过 `firmwarefeatures.compose()`、`Composition` 零冲突检查、`fixedbankcode.inspect()`、`WBI2 -> WBI3` 单字节审计、Python/C `pc_ctx_init()` 64 字节一致，以及代码槽 + 状态槽（含 Unicorn 启动桩）全链路重定位校验。
 - **未验证（实机）**：实机冷启动、长时间半按发热/功耗实测、RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合、以及与电子快门自定义声音的并发。
 
 ---

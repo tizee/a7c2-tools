@@ -360,7 +360,7 @@ def test_cp_compiled_thumb_via_a7_fixed_and_veneers():
           stop_at=h.native_addrs['normal_stop'])
 
 
-def _setup_vdf_harness(compiled_cp):
+def _setup_vdf_harness(compiled_cp, *, install_stock_continuation=False):
     """Map official 2.01 VDF device object (0x010F5480) and vtable (0x00D28098 -> 0x006E53B1)."""
     h = CPHarness(compiled_cp)
     dev_addr = 0x010F5480
@@ -376,6 +376,7 @@ def _setup_vdf_harness(compiled_cp):
     h.uc.mem_write(vtbl_addr + 0x1C, struct.pack('<I', fn_addr | 1))
 
     vdf_calls = []
+    job_calls = []
 
     def on_vdf_finish(hh):
         this_ptr = hh.uc.reg_read(UC_ARM_REG_R0)
@@ -385,12 +386,27 @@ def _setup_vdf_harness(compiled_cp):
             hh.uc.mem_write(this_ptr + 4, b'\x01')
         hh.ret()
 
+    if install_stock_continuation:
+        # Exact official 2.01 Thumb-2 continuation at 0x00B15EA4..0x00B15EB2:
+        # sub sp,#24; mov r4,r0; bl 0x006E4FFA; ldr r1,[r0]; ldr r1,[r1,#28]; blx r1
+        stock_cont = bytes.fromhex('86b00446cff7a7f00168c9698847')
+        # Epilogue at 0x00B15EB2: movs r0,#0; add sp,#24; pop {r4,r6,r7,pc}
+        job_epilogue = bytes.fromhex('002006b0d0bd')
+        h.uc.mem_write(0x00B15EA4, stock_cont + job_epilogue)
+
+        def on_job_entry(hh):
+            job_calls.append(hh.uc.reg_read(UC_ARM_REG_R4))
+
+        h.hooks[h.native_addrs['capture_done_job']] = on_job_entry
+
     h.hooks[h.native_addrs['dev_get']] = lambda hh: hh.ret(dev_addr)
     h.hooks[fn_addr] = on_vdf_finish
     h.hooks[h.native_addrs['pool_alloc_native']] = lambda hh: hh.ret()
     # Enable VDF gate=0 and VDF state=3
     h.uc.mem_write(0x01A53417, b'\x00')
     h.uc.mem_write(0x01A3AB08, struct.pack('<I', 3))
+    if install_stock_continuation:
+        return h, dev_addr, vdf_calls, job_calls
     return h, dev_addr, vdf_calls
 
 
@@ -526,7 +542,10 @@ def test_cp_vdf_token_lifecycle_all_six_scenarios():
           stop_at=h.native_addrs['capture_done_job'])
     assert len(vdf_calls) == 1
 
-    # 3. Duplicate Stage 6 on already-claimed slot: falls back to native, does not mis-claim
+    # 3. Duplicate Stage 6 on CONSUMED slot returns early (no double VDF/job),
+    # while a different frame on the same slot still falls back to native path
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
+    _write_precache_handle(h, handle_0, frame_b, stage=6, tag=0x9999)
     h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0},
           stop_at=h.native_addrs['capture_done_orig'])
 
@@ -565,7 +584,103 @@ def test_cp_vdf_token_lifecycle_all_six_scenarios():
     _write_precache_handle(h, handle_3, frame_a, stage=6, tag=0x6666)
     # Write RESERVED state (owner | 1, tag) directly as if Stage 4 is still inside finish(dev)
     h.uc.mem_write(slot_13_va, struct.pack('<2I', frame_a | 1, 0x6666))
-    h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_3},
-          stop_at=h.native_addrs['capture_done_orig'])
-    # Token must remain RESERVED (not cleared by failed claim)
-    assert struct.unpack('<2I', h.uc.mem_read(slot_13_va, 8)) == (frame_a | 1, 0x6666)
+    rc = h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_3})
+    assert rc == 0
+    # Token must transition RESERVED -> HANDOFF (owner | 2, tag), NOT trigger fallback VDF or premature job
+    assert struct.unpack('<2I', h.uc.mem_read(slot_13_va, 8)) == (frame_a | 2, 0x6666)
+
+
+def test_cp_vdf_stock_continuation_prevents_double_finish_and_premature_job():
+    """Finding 7: Execute real official 0x00B15EA4..0x00B15EB2 continuation across all failure paths."""
+    compiled = compile_precapture()
+    h, dev_addr, vdf_calls, job_calls = _setup_vdf_harness(compiled['cp'], install_stock_continuation=True)
+    h.uc.mem_map(h.SCRATCH + 0x10000, 0x10000)
+    frame_a = h.SCRATCH + 0x1000
+
+    # Case 1: Normal Stage 4 -> Stage 6 -> Duplicate Stage 6 (must execute finish once & job once)
+    handle_0 = 0x01A31F4C + 20 * 68
+    _write_precache_handle(h, handle_0, frame_a, stage=4, tag=0xAAAA)
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
+    assert vdf_calls == [dev_addr] and job_calls == []
+
+    h.uc.mem_write(handle_0 + 0x20, struct.pack('<I', 6))
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
+    assert vdf_calls == [dev_addr] and job_calls == [handle_0]
+
+    # Duplicate Stage 6 must NOT fall back into 0x00B15EA4..0x00B15EB0 or enqueue a second job
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
+    assert len(vdf_calls) == 1, f'Duplicate Stage 6 re-ran VDF finish: total={len(vdf_calls)}'
+    assert len(job_calls) == 1, f'Duplicate Stage 6 enqueued duplicate job: total={len(job_calls)}'
+
+    # Case 2: Stage 4 completes, VDF gate flips to 1, then duplicate Stage 4 arrives
+    vdf_calls.clear()
+    job_calls.clear()
+    handle_1 = 0x01A31F4C + 21 * 68
+    _write_precache_handle(h, handle_1, frame_a, stage=4, tag=0xBBBB)
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1}) == 0
+    assert len(vdf_calls) == 1 and job_calls == []
+    h.uc.mem_write(0x01A53417, b'\x01')  # VDF gate changes after Stage 4 already ran
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1}) == 0
+    assert len(vdf_calls) == 1, f'Gate-changed duplicate Stage 4 re-ran VDF: total={len(vdf_calls)}'
+    assert job_calls == []
+    h.uc.mem_write(0x01A53417, b'\x00')
+
+    # Case 3: Stage 6 arrives while Stage 4 is inside finish(dev) (RESERVED -> HANDOFF -> commit runs job)
+    vdf_calls.clear()
+    job_calls.clear()
+    handle_2 = 0x01A31F4C + 22 * 68
+    slot_22_va = 0x02880040 + 22 * 8
+    _write_precache_handle(h, handle_2, frame_a, stage=4, tag=0xCCCC)
+    orig_vdf_hook = h.hooks[0x006E53B0]
+
+    def on_vdf_with_concurrent_stage6(hh):
+        # While Stage 4 is mid-finish, slot must be RESERVED (owner | 1)
+        assert struct.unpack('<2I', hh.uc.mem_read(slot_22_va, 8)) == (frame_a | 1, 0xCCCC)
+        # Simulate another core executing Stage 6 (transitions RESERVED -> HANDOFF, no VDF, no job yet)
+        hh.uc.mem_write(slot_22_va, struct.pack('<2I', frame_a | 2, 0xCCCC))
+        orig_vdf_hook(hh)
+
+    h.hooks[0x006E53B0] = on_vdf_with_concurrent_stage6
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_2}) == 0
+    h.hooks[0x006E53B0] = orig_vdf_hook
+    # Stage 4 saw HANDOFF on commit -> published job right AFTER finish(dev) completed!
+    assert vdf_calls == [dev_addr]
+    assert job_calls == [handle_2]
+    assert struct.unpack('<2I', h.uc.mem_read(slot_22_va, 8)) == (frame_a | 3, 0xCCCC)
+
+    # Case 4: Stage 6 directly observing RESERVED must not run VDF or job prematurely
+    vdf_calls.clear()
+    job_calls.clear()
+    handle_3 = 0x01A31F4C + 23 * 68
+    slot_23_va = 0x02880040 + 23 * 8
+    _write_precache_handle(h, handle_3, frame_a, stage=6, tag=0xDDDD)
+    h.uc.mem_write(slot_23_va, struct.pack('<2I', frame_a | 1, 0xDDDD))
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_3}) == 0
+    assert vdf_calls == [], f'Stage 6 during RESERVED must not run VDF: {vdf_calls}'
+    assert job_calls == [], f'Stage 6 during RESERVED must not publish job prematurely: {job_calls}'
+    assert struct.unpack('<2I', h.uc.mem_read(slot_23_va, 8)) == (frame_a | 2, 0xDDDD)
+
+
+def test_cp_frame_null_and_alignment_guards_before_dereference():
+    """Finding 8: Null or non-4-byte-aligned frame pointers must be rejected BEFORE any dereference."""
+    compiled = compile_precapture()
+    h, dev_addr, vdf_calls = _setup_vdf_harness(compiled['cp'])
+    handle_va = 0x01A31F4C + 30 * 68
+
+    for bad_frame in (0, h.SCRATCH + 1, h.SCRATCH + 2, h.SCRATCH + 3):
+        # Stage 4: must not read bad_frame+0x66e8 or bad_frame+0x208; falls through safely
+        h.uc.mem_write(handle_va, struct.pack('<I', bad_frame))
+        h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 4))
+        h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va},
+              stop_at=h.native_addrs['capture_done_orig'])
+        assert vdf_calls == []
+
+        # Stage 6: must not read bad_frame+0x208; falls through safely
+        h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 6))
+        h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_va},
+              stop_at=h.native_addrs['capture_done_orig'])
+
+        # Lamp filter: must not read bad_frame+0x66e8; falls through safely to lamp_resume
+        h.uc.mem_write(handle_va + 0x20, struct.pack('<I', 4))
+        h.run(h.veneers['precache_exposure_filter'], regs={UC_ARM_REG_R0: handle_va},
+              stop_at=h.native_addrs['lamp_resume'])

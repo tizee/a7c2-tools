@@ -3,7 +3,7 @@ from pathlib import Path
 import json,struct
 
 
-def prepare_source(current,out,records,selected,*,extra_code=None,state_init=b''):
+def prepare_source(current,out,records,selected,*,extra_code=None,state_init=b'',state_init_va=None):
     """Migrate compiled records and preserve an exact inverse of CP edits.
 
     It retains the static API's restart workflow. Live reload is outside this
@@ -29,7 +29,10 @@ def prepare_source(current,out,records,selected,*,extra_code=None,state_init=b''
     # Source ownership comes from the known predecessor, never from an arbitrary
     # search for unused bytes. Keep the old image solely as local inverse proof.
     retired=bytearray(staged);retired[0xa000:0x20000]=bytes(0x16000)
-    target,layout=fixedregion.prepare(bytes(retired),code,image,state_init=state_init)
+    target,layout=fixedregion.prepare(
+        bytes(retired),code,image,state_init=state_init,
+        state_init_va=fixedregion.STATE_START if state_init_va is None else state_init_va,
+    )
     restored=bytearray(target)
     for edit in reversed(layout['windows']):
         raw=bytes.fromhex(edit['before_hex']);restored[edit['offset']:edit['offset']+len(raw)]=raw
@@ -56,14 +59,17 @@ def prepare_source(current,out,records,selected,*,extra_code=None,state_init=b''
     return target,image,metadata
 
 
-def prepare_standalone_fixed(cp,out,code_blobs,*,state_init=b''):
+def prepare_standalone_fixed(cp,out,code_blobs,*,state_init=b'',state_init_va=None):
     """Map A7_FIXED for non-look CP features (e.g. precapture) without custom_looks."""
     from looktool import fixedarena,fixedregion
     out=Path(out);out.mkdir(parents=True,exist_ok=False)
     source=bytes(cp)
     staged,text_windows=fixedarena.ensure_retained_text(source)
     code,arena_meta=fixedarena.compose_code(code_blobs)
-    target,layout=fixedregion.prepare(staged,code,b'',state_init=state_init)
+    target,layout=fixedregion.prepare(
+        staged,code,b'',state_init=state_init,
+        state_init_va=fixedregion.STATE_START if state_init_va is None else state_init_va,
+    )
     restored=bytearray(target)
     for edit in reversed(layout['windows']):
         raw=bytes.fromhex(edit['before_hex']);restored[edit['offset']:edit['offset']+len(raw)]=raw

@@ -143,15 +143,17 @@ def compose(current,records,args):
                              default_window_ms=500,max_window_ms=800,trigger='halfpress_only',
                              physical_tested=False)
     if features['fixed_looks']:
+        from looktool import fixedarena
         from .fixedruntime import prepare_source
         extra_code={'precapture':compiled_pc['cp']['bytes']} if compiled_pc else None
         state_init=pc_mod.initial_state_bytes() if compiled_pc else b''
+        state_init_va=fixedarena.slot_state_va('precapture')[0] if compiled_pc else None
         cp,image,fixed_storage=prepare_source(target,Path(args['workspace'])/'fixed-look-source',records,selected,
-                                              extra_code=extra_code,state_init=state_init)
+                                              extra_code=extra_code,state_init=state_init,state_init_va=state_init_va)
         composition.apply('fixed-look-source',{'cpapp-b.bin':cp},replaces=('looks-and-native-sound',))
         target.update(composition.current)
         if compiled_pc:
-            from looktool import fixedarena,fixedbankcode
+            from looktool import fixedbankcode
             cp_pc,cp_pc_meta=pc_mod.apply_cp(target['cpapp-b.bin'],compiled_pc['cp'])
             vlo=fixedarena.PRECAPTURE_VENEER_START-fixedarena.BASE
             vhi=fixedarena.PRECAPTURE_VENEER_END-fixedarena.BASE
@@ -165,10 +167,12 @@ def compose(current,records,args):
             precapture_meta['cp']=cp_pc_meta
         device_layout.structural(target['appFw.so'],target['cpapp-b.bin'])
     elif compiled_pc:
+        from looktool import fixedarena
         from .fixedruntime import prepare_standalone_fixed
         cp,fixed_storage=prepare_standalone_fixed(target['cpapp-b.bin'],Path(args['workspace'])/'fixed-arena-source',
                                                   {'precapture':compiled_pc['cp']['bytes']},
-                                                  state_init=pc_mod.initial_state_bytes())
+                                                  state_init=pc_mod.initial_state_bytes(),
+                                                  state_init_va=fixedarena.slot_state_va('precapture')[0])
         composition.apply('fixed-arena-source',{'cpapp-b.bin':cp})
         target.update(composition.current)
         cp_pc,cp_pc_meta=pc_mod.apply_cp(target['cpapp-b.bin'],compiled_pc['cp'])

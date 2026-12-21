@@ -54,8 +54,20 @@
 #define PC_TRIGGER_MAX              3U
 #define PC_TRIGGER_DEFAULT_MASK     0x10U
 
-/* Bit 0 of aligned frame VA marks an in-progress (uncommitted) VDF token slot. */
-#define PC_TOKEN_RESERVING_BIT      1U
+/* Frame pointer alignment and 5-state encoding in 64-bit pc_token_slot_t.packed.
+ * Valid CP frame pointers are non-zero and 4-byte aligned (bits [1:0] == 0):
+ *   packed == 0ULL                             -> EMPTY (no early VDF record)
+ *   (owner | PC_TOKEN_STATE_READY, tag)        -> READY (VDF done, awaiting stage 6)
+ *   (owner | PC_TOKEN_STATE_RESERVED, tag)     -> RESERVED (stage 4 running VDF finish)
+ *   (owner | PC_TOKEN_STATE_HANDOFF, tag)      -> HANDOFF (stage 6 delegated job to stage 4)
+ *   (owner | PC_TOKEN_STATE_CONSUMED, tag)     -> CONSUMED (VDF done and job handed off)
+ */
+#define PC_FRAME_ALIGN_MASK         3U
+#define PC_TOKEN_STATE_MASK         3U
+#define PC_TOKEN_STATE_READY        0U
+#define PC_TOKEN_STATE_RESERVED     1U
+#define PC_TOKEN_STATE_HANDOFF      2U
+#define PC_TOKEN_STATE_CONSUMED     3U
 
 /* Native CP frame handle pool (500 handles of 68 bytes starting at 0x01A31F4C). */
 #define PC_HANDLE_BASE_VA       0x01A31F4CU
@@ -92,6 +104,20 @@ typedef enum {
     PC_TOKEN_CONFLICT = 2,
     PC_TOKEN_ERR_ARG = 3
 } pc_token_reserve_t;
+
+typedef enum {
+    PC_COMMIT_READY = 0,
+    PC_COMMIT_RUN_JOB = 1,
+    PC_COMMIT_INVALIDATED = 2,
+    PC_COMMIT_ERR_ARG = 3
+} pc_token_commit_t;
+
+typedef enum {
+    PC_CLAIM_RUN_JOB = 0,
+    PC_CLAIM_HANDED_OFF = 1,
+    PC_CLAIM_ALREADY_DONE = 2,
+    PC_CLAIM_NONE = 3
+} pc_token_claim_t;
 
 typedef enum {
     PC_ERR_NONE = 0U,

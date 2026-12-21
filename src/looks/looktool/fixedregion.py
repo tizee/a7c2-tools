@@ -30,7 +30,7 @@ def _value(register, value):
             f'movt {register},#{value >> 16}']
 
 
-def prepare(cp, code, data, *, state_init=b''):
+def prepare(cp, code, data, *, state_init=b'', state_init_va=STATE_START):
     """Build an isolated, exactly reversible CP candidate without publishing it."""
     cp, code, data, state_init = bytes(cp), bytes(code), bytes(data), bytes(state_init)
     if len(cp) != 0x1140B80:
@@ -41,6 +41,9 @@ def prepare(cp, code, data, *, state_init=b''):
         raise ValueError('Code exceeds the declared existing source-file window')
     if len(data) > len(cp)-SOURCE_DATA_START:
         raise ValueError('Data exceeds the declared existing source-file tail')
+    if state_init:
+        if (state_init_va & 3) != 0 or not (STATE_START <= state_init_va and state_init_va + len(state_init) <= DATA_START):
+            raise ValueError('state_init_va outside A7_FIXED state subregion or unaligned: ' + hex(state_init_va))
     if len(code) > STATE_START-CODE_START or len(state_init) > DATA_START-STATE_START or len(data) > REGION_END-DATA_START:
         raise ValueError('Fixed payload overlaps another fixed subregion')
     text_fields=struct.unpack_from('<3I',cp,0x20124)
@@ -109,7 +112,7 @@ def prepare(cp, code, data, *, state_init=b''):
               *_value('r0',CODE_START),*_value('r1',BASE+SOURCE_CODE_START),
               *_value('r2',len(code)),'bl 0x108a04']
     if state_init:
-        copier += [*_value('r0',STATE_START),
+        copier += [*_value('r0',state_init_va),
                    *_value('r1',BASE+SOURCE_CODE_START+state_init_offset),
                    *_value('r2',len(state_init)),'bl 0x108a04']
     if data:
@@ -180,6 +183,7 @@ def prepare(cp, code, data, *, state_init=b''):
                 subdivisions=[dict(start=a,end=z,flags=f)for a,z,f in MAP_ROWS],
                 copy_entry=copy_at,mapper_entry=map_at,resident_table=TABLE_VA,
                 optional_table=maps_va,source_code=[SOURCE_CODE_START,len(code)],
+                state_init=[state_init_va,len(state_init)] if state_init else None,
                 source_data=[SOURCE_DATA_START,len(data)],source_file_bytes=len(cp),
                 source_code_capacity=SOURCE_CODE_END-SOURCE_CODE_START,
                 source_data_capacity=len(cp)-SOURCE_DATA_START,

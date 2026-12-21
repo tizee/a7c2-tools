@@ -65,12 +65,16 @@ uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta);
 /* Convert native CP handle VA to 0..499 pool index without libcalls. */
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index);
 
-/* Two-phase atomic token operations for 500-slot VDF completion table:
- * reserve (0 -> owner|1,tag) before VDF finish, commit (owner|1 -> owner) after,
- * claim (owner,tag -> 0) at stage 6. Stage 6 never claims an uncommitted slot. */
+/* 5-state atomic VDF lifecycle operations for the 500-slot token table:
+ * - pc_token_is_owned: check if slot already tracks (owner, tag) in any non-empty state.
+ * - pc_token_reserve: EMPTY -> RESERVED before VDF finish (rejects conflict/dup).
+ * - pc_token_commit: RESERVED -> READY, or HANDOFF -> CONSUMED (caller runs job).
+ * - pc_token_claim: READY -> CONSUMED (run job), RESERVED -> HANDOFF (delegate to stage 4),
+ *   HANDOFF/CONSUMED -> ALREADY_DONE (skip dup VDF/job), else NONE (native path). */
+uint32_t pc_token_is_owned(const pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
 pc_token_reserve_t pc_token_reserve(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
-pc_status_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
-uint32_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
+pc_token_commit_t pc_token_commit(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
+pc_token_claim_t pc_token_claim(pc_token_slot_t *slot, uint32_t owner, uint32_t tag);
 void pc_token_clear(pc_token_slot_t *slot);
 
 /* SMP-safe atomic receiver-pair bitmap tracking (slots 0..12). */

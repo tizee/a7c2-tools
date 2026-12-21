@@ -310,8 +310,7 @@ pc_vdf_action_t pc_vdf_step_stage4(pc_token_slot_t *slot, const pc_vdf_input_t *
     if (in->is_type2 == 0U) {
         return PC_VDF_ACT_NATIVE;
     }
-    uint32_t desired_state = (in->early_ok != 0U) ? PC_TOKEN_STATE_RESERVED : PC_TOKEN_STATE_CONSUMED;
-    uint64_t desired = pc_pack_u32_pair(in->owner | desired_state, in->tag);
+    uint64_t desired = pc_pack_u32_pair(in->owner | PC_TOKEN_STATE_RESERVED, in->tag);
     for (uint32_t spin = 0U; spin < PC_ATOMIC_MAX_SPINS; ++spin) {
         uint64_t current = __atomic_load_n(&slot->packed, __ATOMIC_ACQUIRE);
         if (pc_packed_matches_owner(current, in->owner, in->tag) != 0U) {
@@ -323,9 +322,14 @@ pc_vdf_action_t pc_vdf_step_stage4(pc_token_slot_t *slot, const pc_vdf_input_t *
         if (pc_packed_is_empty(in->snap_packed) == 0U || current != in->snap_packed) {
             return PC_VDF_ACT_SKIP;
         }
+        if (in->early_ok == 0U) {
+            /* Fallback path (e.g. VDF gate closed): preserve upstream Stage 4 + Stage 6
+             * native semantics by leaving EMPTY@epoch untouched so Stage 6 still runs. */
+            return PC_VDF_ACT_NATIVE;
+        }
         if (__atomic_compare_exchange_n(&slot->packed, &current, desired, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            return (in->early_ok != 0U) ? PC_VDF_ACT_EARLY_FINISH : PC_VDF_ACT_NATIVE;
+            return PC_VDF_ACT_EARLY_FINISH;
         }
     }
     return PC_VDF_ACT_SKIP;

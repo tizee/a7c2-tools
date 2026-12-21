@@ -3,23 +3,14 @@
 \* (src/precapture/native/pc_core.c + cp_hooks.c: pc_token_load, pc_vdf_step_stage4,
 \*  pc_vdf_step_stage6, pc_token_commit, pc_token_clear).
 \*
-\* Core verification question:
-\*   "When stage 4 (enter, metadata read, gate fallback, or reserve), stage 6 (enter,
-\*    claim, handoff, or native finish), delayed stale callbacks, gate toggles, and
-\*    epoch-tagged handle reallocation interleave across cores, does every type-2
-\*    precache frame execute VDF finish() at most once, publish its job at most once
-\*    and never before finish() completes, and prevent stale slot pollution?"
-\*
-\* Faithful unmerged commit points (matching C implementation 1:1):
-\* - Stage4Enter (reads EMPTY@epoch + curFrame) -> Stage4ReadMeta (reads gateOpen)
-\*   -> Stage4Step (atomic CAS on slot ONLY, without re-reading curFrame!)
-\*   -> Stage4EndFinish -> Stage4Commit -> Stage4PublishJob (or Stage4Native*).
-\* - Stage6Enter (reads slot@epoch + curFrame) -> Stage6Step (atomic CAS on slot ONLY)
-\*   -> Stage6PublishJob (split from READY->CONSUMED!) or Stage6NativeEndFinish -> Publish.
-\* - Reallocate increments monotonic allocSeq and writes EMPTY@new_epoch (no ABA),
-\*   and IS permitted during Stage4 ENTERED/DECIDING/FINISHING/COMMITTING and Stage6 DECIDING.
-\* - Native pool-lifetime boundary (explicitly assumed in Reallocate): CP pool does not
-\*   recycle a handle while stock native 0x00B15EA4 / 0x00B15EB3 is actively running on it.
+\* Core verification questions:
+\*   1. For type-2 precache frames that take the early Stage 4 VDF path (EMPTY@e -> RESERVED),
+\*      does finish() execute at most once, is the job published ONLY at Stage 6 (at most once,
+\*      never before finish() completes), and is the completion never forgotten?
+\*   2. For type-2 precache frames whose Stage 4 falls back (e.g. gate closed), does Stage 4
+\*      leave EMPTY@epoch untouched so Stage 6 still executes its native completion?
+\*   3. Across epoch-tagged handle reallocations, are stale callbacks prevented from polluting
+\*      the new frame's slot or running on the recycled handle?
 
 EXTENDS Naturals
 
@@ -46,16 +37,21 @@ VARIABLES
     s6Frame,          \* 0 or frame captured by Stage6Enter
     s6SnapState,      \* slotState snapshot captured by Stage6Enter
     s6SnapEpoch,      \* slotEpoch snapshot captured by Stage6Enter
-    finishCount,      \* [Frames -> 0..2] VDF finish() executions per frame
-    finishDone,       \* [Frames -> BOOLEAN] TRUE once VDF finish() has completed
-    jobCount,         \* [Frames -> 0..2] job enqueue entries per frame
+    earlyTaken,       \* [Frames -> BOOLEAN] TRUE once Stage 4 reserved early VDF for f
+    s4FallbackTaken,  \* [Frames -> BOOLEAN] TRUE once Stage 4 took fallback native path for f
+    s4FinishCount,    \* [Frames -> 0..2] VDF finish() executions triggered by Stage 4
+    s6FinishCount,    \* [Frames -> 0..2] VDF finish() executions triggered by Stage 6
+    finishDone,       \* [Frames -> BOOLEAN] TRUE once VDF finish() has completed for f
+    s4JobCount,       \* [Frames -> 0..2] job enqueue entries executed at Stage 4
+    s6JobCount,       \* [Frames -> 0..2] job enqueue entries executed at Stage 6 (incl. HANDOFF)
     reallocated,      \* [Frames -> BOOLEAN] TRUE once handle was reallocated away from f
     staleClaim        \* TRUE if a callback ever claimed a slot owned by a different frame
 
 vars == <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
           s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
           s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+          s4JobCount, s6JobCount, reallocated, staleClaim>>
 
 SlotStates == {"EMPTY", "RESERVED", "HANDOFF", "READY", "CONSUMED"}
 
@@ -80,9 +76,13 @@ TypeOK ==
     /\ (s6Phase = "IDLE") <=> (s6Frame = 0)
     /\ s6SnapState \in SlotStates
     /\ s6SnapEpoch \in Epochs
-    /\ finishCount \in [Frames -> 0..2]
+    /\ earlyTaken \in [Frames -> BOOLEAN]
+    /\ s4FallbackTaken \in [Frames -> BOOLEAN]
+    /\ s4FinishCount \in [Frames -> 0..2]
+    /\ s6FinishCount \in [Frames -> 0..2]
     /\ finishDone \in [Frames -> BOOLEAN]
-    /\ jobCount \in [Frames -> 0..2]
+    /\ s4JobCount \in [Frames -> 0..2]
+    /\ s6JobCount \in [Frames -> 0..2]
     /\ reallocated \in [Frames -> BOOLEAN]
     /\ staleClaim \in BOOLEAN
 
@@ -102,15 +102,20 @@ Init ==
     /\ s6Frame = 0
     /\ s6SnapState = "EMPTY"
     /\ s6SnapEpoch = 0
-    /\ finishCount = [f \in Frames |-> 0]
+    /\ earlyTaken = [f \in Frames |-> FALSE]
+    /\ s4FallbackTaken = [f \in Frames |-> FALSE]
+    /\ s4FinishCount = [f \in Frames |-> 0]
+    /\ s6FinishCount = [f \in Frames |-> 0]
     /\ finishDone = [f \in Frames |-> FALSE]
-    /\ jobCount = [f \in Frames |-> 0]
+    /\ s4JobCount = [f \in Frames |-> 0]
+    /\ s6JobCount = [f \in Frames |-> 0]
     /\ reallocated = [f \in Frames |-> FALSE]
     /\ staleClaim = FALSE
 
 \* Stage 4 step 1: pc_token_load(slot) BEFORE reading handle->stage/frame.
 Stage4Enter ==
     /\ s4Phase = "IDLE"
+    /\ ~s4FallbackTaken[curFrame]
     /\ s4Phase' = "ENTERED"
     /\ s4Frame' = curFrame
     /\ s4SnapState' = slotState
@@ -118,9 +123,10 @@ Stage4Enter ==
     /\ s4EarlyOk' = FALSE
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                   finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                   s4JobCount, s6JobCount, reallocated, staleClaim>>
 
-\* Stage 4 step 2: reads metadata + VDF gate/state (can be preempted before/after this step!).
+\* Stage 4 step 2: reads metadata + VDF gate/state (can be preempted before/after this step).
 Stage4ReadMeta ==
     /\ s4Phase = "ENTERED"
     /\ s4EarlyOk' = gateOpen
@@ -128,9 +134,10 @@ Stage4ReadMeta ==
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Frame, s4SnapState, s4SnapEpoch,
                    s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                   finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                   s4JobCount, s6JobCount, reallocated, staleClaim>>
 
-\* Stage 4 step 3: pc_vdf_step_stage4(slot, &in) — atomic CAS on slot ONLY (no curFrame check!).
+\* Stage 4 step 3: pc_vdf_step_stage4(slot, &in) — atomic CAS on slot ONLY.
 Stage4Step ==
     /\ s4Phase = "DECIDING"
     /\ s4Frame \in Frames
@@ -143,20 +150,34 @@ Stage4Step ==
            /\ s4EarlyOk' = FALSE
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                           s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
        ELSE IF slotState = "EMPTY" /\ s4SnapState = "EMPTY" /\ slotEpoch = s4SnapEpoch THEN
-           \* Epoch matches! Atomically claim EMPTY@epoch -> RESERVED (early) or CONSUMED (fallback).
-           /\ slotState' = IF s4EarlyOk THEN "RESERVED" ELSE "CONSUMED"
-           /\ slotOwner' = s4Frame
-           /\ slotEpoch' = 0
-           /\ s4Phase' = IF s4EarlyOk THEN "FINISHING" ELSE "NATIVE_FINISHING"
-           /\ s4SnapState' = "EMPTY"
-           /\ s4SnapEpoch' = 0
-           /\ UNCHANGED <<curFrame, gateOpen, allocSeq, s4Frame, s4EarlyOk,
-                          s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+           IF s4EarlyOk THEN
+               \* Early VDF path: CAS EMPTY@epoch -> RESERVED(s4Frame).
+               /\ slotState' = "RESERVED"
+               /\ slotOwner' = s4Frame
+               /\ slotEpoch' = 0
+               /\ earlyTaken' = [earlyTaken EXCEPT ![s4Frame] = TRUE]
+               /\ s4Phase' = "FINISHING"
+               /\ s4SnapState' = "EMPTY"
+               /\ s4SnapEpoch' = 0
+               /\ UNCHANGED <<curFrame, gateOpen, allocSeq, s4Frame, s4EarlyOk,
+                              s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
+                              s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                              s4JobCount, s6JobCount, reallocated, staleClaim>>
+           ELSE
+               \* Fallback path (Finding 17): leave EMPTY@epoch untouched so Stage 6 still runs!
+               /\ s4FallbackTaken' = [s4FallbackTaken EXCEPT ![s4Frame] = TRUE]
+               /\ s4Phase' = "NATIVE_FINISHING"
+               /\ s4SnapState' = "EMPTY"
+               /\ s4SnapEpoch' = 0
+               /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
+                              s4Frame, s4EarlyOk, s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
+                              earlyTaken, s4FinishCount, s6FinishCount, finishDone,
+                              s4JobCount, s6JobCount, reallocated, staleClaim>>
        ELSE
-           \* Epoch changed by Reallocate or slot claimed by new frame: SKIP without touching slot/B!
+           \* Epoch changed by Reallocate or slot claimed by new frame: SKIP without touching B.
            /\ s4Phase' = "IDLE"
            /\ s4Frame' = 0
            /\ s4SnapState' = "EMPTY"
@@ -164,19 +185,21 @@ Stage4Step ==
            /\ s4EarlyOk' = FALSE
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                           s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
 
-\* Stage 4 early VDF finish -> commit -> optional handoff job publish.
+\* Stage 4 early VDF finish -> commit -> optional handoff Stage 6 job publish.
 Stage4EndFinish ==
     /\ s4Phase = "FINISHING"
     /\ s4Frame \in Frames
-    /\ finishCount' = [finishCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
+    /\ s4FinishCount' = [s4FinishCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ finishDone' = [finishDone EXCEPT ![s4Frame] = TRUE]
     /\ s4Phase' = "COMMITTING"
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
                    s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                   jobCount, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s6FinishCount, s4JobCount, s6JobCount,
+                   reallocated, staleClaim>>
 
 Stage4Commit ==
     /\ s4Phase = "COMMITTING"
@@ -188,14 +211,17 @@ Stage4Commit ==
            /\ s4EarlyOk' = FALSE
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotOwner, slotEpoch,
                           s4SnapState, s4SnapEpoch, s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
        ELSE IF slotOwner = s4Frame /\ slotState = "HANDOFF" THEN
+           \* Stage 6 already arrived and delegated job publication to Stage 4.
            /\ slotState' = "CONSUMED"
            /\ s4Phase' = "PUBLISHING_JOB"
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotOwner, slotEpoch,
                           s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
                           s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
        ELSE
            \* PC_COMMIT_INVALIDATED (handle reallocated during finish): do not resurrect or re-run.
            /\ s4Phase' = "IDLE"
@@ -203,41 +229,46 @@ Stage4Commit ==
            /\ s4EarlyOk' = FALSE
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                           s4SnapState, s4SnapEpoch, s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
 
+\* HANDOFF job publication occurs after Stage 6 arrived (counts as Stage 6 job).
 Stage4PublishJob ==
     /\ s4Phase = "PUBLISHING_JOB"
     /\ s4Frame \in Frames
-    /\ jobCount' = [jobCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
+    /\ s6JobCount' = [s6JobCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ s4Phase' = "IDLE"
     /\ s4Frame' = 0
     /\ s4EarlyOk' = FALSE
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4SnapState, s4SnapEpoch, s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                   finishCount, finishDone, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                   s4JobCount, reallocated, staleClaim>>
 
-\* Stage 4 fallback native 0x00B15EA4 continuation (after claiming EMPTY@epoch -> CONSUMED).
+\* Stage 4 fallback native 0x00B15EA4 continuation (gate closed): runs at Stage 4.
 Stage4NativeEndFinish ==
     /\ s4Phase = "NATIVE_FINISHING"
     /\ s4Frame \in Frames
-    /\ finishCount' = [finishCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
+    /\ s4FinishCount' = [s4FinishCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ finishDone' = [finishDone EXCEPT ![s4Frame] = TRUE]
     /\ s4Phase' = "NATIVE_PUBLISHING"
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
                    s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                   jobCount, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s6FinishCount, s4JobCount, s6JobCount,
+                   reallocated, staleClaim>>
 
 Stage4NativePublishJob ==
     /\ s4Phase = "NATIVE_PUBLISHING"
     /\ s4Frame \in Frames
-    /\ jobCount' = [jobCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
+    /\ s4JobCount' = [s4JobCount EXCEPT ![s4Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ s4Phase' = "IDLE"
     /\ s4Frame' = 0
     /\ s4EarlyOk' = FALSE
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4SnapState, s4SnapEpoch, s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                   finishCount, finishDone, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                   s6JobCount, reallocated, staleClaim>>
 
 \* Stage 6 step 1: pc_token_load(slot) BEFORE reading handle->stage/frame.
 Stage6Enter ==
@@ -248,7 +279,8 @@ Stage6Enter ==
     /\ s6SnapEpoch' = slotEpoch
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                   finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                   s4JobCount, s6JobCount, reallocated, staleClaim>>
 
 \* Stage 6 step 2: pc_vdf_step_stage6(slot, &in) — atomic CAS on slot ONLY.
 Stage6Step ==
@@ -264,7 +296,8 @@ Stage6Step ==
                /\ s6SnapEpoch' = 0
                /\ UNCHANGED <<curFrame, gateOpen, allocSeq, s6Frame,
                               s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                              finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                              earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                              s4JobCount, s6JobCount, reallocated, staleClaim>>
            ELSE
                /\ s6Phase' = "IDLE"
                /\ s6Frame' = 0
@@ -272,16 +305,17 @@ Stage6Step ==
                /\ s6SnapEpoch' = 0
                /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                               s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                              finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                              earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                              s4JobCount, s6JobCount, reallocated, staleClaim>>
        ELSE IF slotOwner = s6Frame /\ slotState = "READY" THEN
-           \* Split READY -> CONSUMED from Stage6PublishJob!
            /\ slotState' = "CONSUMED"
            /\ s6Phase' = "PUBLISHING_JOB"
            /\ s6SnapState' = "EMPTY"
            /\ s6SnapEpoch' = 0
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotOwner, slotEpoch, s6Frame,
                           s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
        ELSE IF slotOwner = s6Frame /\ slotState = "RESERVED" THEN
            /\ slotState' = "HANDOFF"
            /\ s6Phase' = "IDLE"
@@ -290,46 +324,50 @@ Stage6Step ==
            /\ s6SnapEpoch' = 0
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotOwner, slotEpoch,
                           s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
        ELSE
-           \* HANDOFF/CONSUMED (duplicate Stage 6) or reallocated to different frame: SKIP.
            /\ s6Phase' = "IDLE"
            /\ s6Frame' = 0
            /\ s6SnapState' = "EMPTY"
            /\ s6SnapEpoch' = 0
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                           s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                          finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated, staleClaim>>
 
 Stage6PublishJob ==
     /\ s6Phase = "PUBLISHING_JOB"
     /\ s6Frame \in Frames
-    /\ jobCount' = [jobCount EXCEPT ![s6Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
+    /\ s6JobCount' = [s6JobCount EXCEPT ![s6Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ s6Phase' = "IDLE"
     /\ s6Frame' = 0
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                   s6SnapState, s6SnapEpoch, finishCount, finishDone, reallocated, staleClaim>>
+                   s6SnapState, s6SnapEpoch, earlyTaken, s4FallbackTaken,
+                   s4FinishCount, s6FinishCount, finishDone, s4JobCount, reallocated, staleClaim>>
 
 Stage6NativeEndFinish ==
     /\ s6Phase = "NATIVE_FINISHING"
     /\ s6Frame \in Frames
-    /\ finishCount' = [finishCount EXCEPT ![s6Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
+    /\ s6FinishCount' = [s6FinishCount EXCEPT ![s6Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ finishDone' = [finishDone EXCEPT ![s6Frame] = TRUE]
     /\ s6Phase' = "NATIVE_PUBLISHING"
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                   s6Frame, s6SnapState, s6SnapEpoch, jobCount, reallocated, staleClaim>>
+                   s6Frame, s6SnapState, s6SnapEpoch, earlyTaken, s4FallbackTaken,
+                   s4FinishCount, s4JobCount, s6JobCount, reallocated, staleClaim>>
 
 Stage6NativePublishJob ==
     /\ s6Phase = "NATIVE_PUBLISHING"
     /\ s6Frame \in Frames
-    /\ jobCount' = [jobCount EXCEPT ![s6Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
+    /\ s6JobCount' = [s6JobCount EXCEPT ![s6Frame] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ s6Phase' = "IDLE"
     /\ s6Frame' = 0
     /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
-                   s6SnapState, s6SnapEpoch, finishCount, finishDone, reallocated, staleClaim>>
+                   s6SnapState, s6SnapEpoch, earlyTaken, s4FallbackTaken,
+                   s4FinishCount, s6FinishCount, finishDone, s4JobCount, reallocated, staleClaim>>
 
 \* Delayed stale Stage 6 callback holding old frame identity oldF (tests owner guard).
 StaleStage6Check(oldF) ==
@@ -342,13 +380,12 @@ StaleStage6Check(oldF) ==
            /\ UNCHANGED <<curFrame, gateOpen, allocSeq, slotOwner, slotEpoch,
                           s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
                           s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                          finishCount, finishDone, jobCount, reallocated>>
+                          earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                          s4JobCount, s6JobCount, reallocated>>
        ELSE
            /\ UNCHANGED vars
 
 \* Handle reallocation: cp_pool_allocate_clear() advances allocSeq and writes EMPTY@new_epoch.
-\* Allowed during Stage4 ENTERED/DECIDING/FINISHING/COMMITTING and Stage6 DECIDING!
-\* Explicit native pool-lifetime boundary: handle is not recycled while stock 0x00B15EA4 / 0x00B15EB3 runs.
 Reallocate ==
     /\ curFrame < MaxFrames
     /\ allocSeq < MaxFrames
@@ -363,14 +400,16 @@ Reallocate ==
         /\ slotEpoch' = nextEp
         /\ UNCHANGED <<gateOpen, s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
                        s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                       finishCount, finishDone, jobCount, staleClaim>>
+                       earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                       s4JobCount, s6JobCount, staleClaim>>
 
 ToggleGate ==
     /\ gateOpen' = ~gateOpen
     /\ UNCHANGED <<curFrame, allocSeq, slotState, slotOwner, slotEpoch,
                    s4Phase, s4Frame, s4SnapState, s4SnapEpoch, s4EarlyOk,
                    s6Phase, s6Frame, s6SnapState, s6SnapEpoch,
-                   finishCount, finishDone, jobCount, reallocated, staleClaim>>
+                   earlyTaken, s4FallbackTaken, s4FinishCount, s6FinishCount, finishDone,
+                   s4JobCount, s6JobCount, reallocated, staleClaim>>
 
 Next ==
     \/ Stage4Enter
@@ -390,24 +429,40 @@ Next ==
     \/ Reallocate
     \/ ToggleGate
 
-\* 1. Every frame executes VDF finish() at most once across all early & fallback paths.
-AtMostOneFinish == \A f \in Frames : finishCount[f] <= 1
+\* 1. Early-VDF frames execute finish() at most once total; each stage finishes at most once.
+EarlyAtMostOneFinish ==
+    \A f \in Frames :
+        /\ s4FinishCount[f] <= 1
+        /\ s6FinishCount[f] <= 1
+        /\ (earlyTaken[f] => (s4FinishCount[f] + s6FinishCount[f] <= 1))
 
-\* 2. Job is never published before VDF finish() has completed.
-NoJobBeforeFinish == \A f \in Frames : (jobCount[f] > 0) => finishDone[f]
+\* 2. Early-VDF frames publish their job ONLY at Stage 6 (never at Stage 4), at most once;
+\*    fallback frames publish at most once per stage.
+EarlyJobOnlyAtStage6 ==
+    \A f \in Frames :
+        /\ s4JobCount[f] <= 1
+        /\ s6JobCount[f] <= 1
+        /\ (earlyTaken[f] => s4JobCount[f] = 0)
 
-\* 3. Delayed old callback never claims a newer frame's token; active slot never holds a reallocated owner.
+\* 3. Stage 4 fallback NEVER swallows Stage 6 by locking the slot as CONSUMED before Stage 6 runs.
+FallbackPreservesStage6 ==
+    \A f \in Frames :
+        (s4FallbackTaken[f] /\ ~earlyTaken[f] /\ ~reallocated[f] /\ s6JobCount[f] = 0 /\ s6Phase = "IDLE") =>
+            (slotOwner /= f)
+
+\* 4. Job is never published before VDF finish() has completed.
+NoJobBeforeFinish ==
+    \A f \in Frames : (s4JobCount[f] > 0 \/ s6JobCount[f] > 0) => finishDone[f]
+
+\* 5. Delayed old callback never claims a newer frame's token; active slot never holds a reallocated owner.
 NoStaleClaim == ~staleClaim /\ (slotOwner /= 0 => ~reallocated[slotOwner])
 
-\* 4. An active (non-reallocated) frame that finished VDF is never forgotten back to EMPTY.
+\* 6. An active early-VDF frame that finished VDF is never forgotten back to EMPTY.
 NoLostCompletion ==
-    (finishDone[curFrame] /\ ~reallocated[curFrame]) =>
+    (earlyTaken[curFrame] /\ finishDone[curFrame] /\ ~reallocated[curFrame]) =>
         (slotOwner = curFrame /\ slotState \in {"RESERVED", "HANDOFF", "READY", "CONSUMED"})
 
-\* 5. Every frame publishes its job at most once.
-NoDuplicateJob == \A f \in Frames : jobCount[f] <= 1
-
-\* 6. Any active job publication references the handle's current frame identity.
+\* 7. Any active job publication references the handle's current frame identity.
 JobMatchesOriginalFrame ==
     /\ (s4Phase \in {"PUBLISHING_JOB", "NATIVE_PUBLISHING"} => s4Frame = curFrame)
     /\ (s6Phase \in {"PUBLISHING_JOB", "NATIVE_PUBLISHING"} => s6Frame = curFrame)

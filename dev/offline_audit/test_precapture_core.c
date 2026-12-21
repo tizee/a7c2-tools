@@ -241,12 +241,15 @@ static void test_tokens_pairs_and_fastoff(void) {
     pc_vdf_input_t s6_other = {pc_token_load(&tok), 0x2000U, 0x66U, 1U, 0U};
     assert(pc_vdf_step_stage6(&tok, &s6_other) == PC_VDF_ACT_NATIVE);
 
-    /* Stage 4 fallback (early_ok=0) on fresh EMPTY@ep2 claims CONSUMED and runs native once. */
+    /* Stage 4 fallback (early_ok=0) on fresh EMPTY@ep2 leaves EMPTY@ep2 untouched
+     * so Stage 6 preserves upstream native completion, while stale epochs still SKIP. */
     pc_token_clear(&tok, &alloc_seq);
     uint64_t ep2 = pc_token_load(&tok);
     pc_vdf_input_t s4_fb = {ep2, 0x1000U, 0x55U, 1U, 0U};
     pc_vdf_input_t s6_fb = {ep2, 0x1000U, 0x55U, 1U, 0U};
     assert(pc_vdf_step_stage4(&tok, &s4_fb) == PC_VDF_ACT_NATIVE);
+    assert(pc_token_load(&tok) == ep2);
+    assert(pc_vdf_step_stage6(&tok, &s6_fb) == PC_VDF_ACT_NATIVE);
     assert(pc_vdf_step_stage6(&tok, &s6_fb) == PC_VDF_ACT_SKIP);
 
     /* Concurrent Stage 6 during RESERVED: RESERVED -> HANDOFF -> commit returns RUN_JOB. */

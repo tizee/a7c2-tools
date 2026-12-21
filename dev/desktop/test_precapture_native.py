@@ -377,6 +377,7 @@ def _setup_vdf_harness(compiled_cp, *, install_stock_continuation=False):
 
     vdf_calls = []
     job_calls = []
+    job_stages = []
 
     def on_vdf_finish(hh):
         this_ptr = hh.uc.reg_read(UC_ARM_REG_R0)
@@ -395,9 +396,12 @@ def _setup_vdf_harness(compiled_cp, *, install_stock_continuation=False):
         h.uc.mem_write(0x00B15EA4, stock_cont + job_epilogue)
 
         def on_job_entry(hh):
-            job_calls.append(hh.uc.reg_read(UC_ARM_REG_R4))
+            handle_r4 = hh.uc.reg_read(UC_ARM_REG_R4)
+            job_calls.append(handle_r4)
+            job_stages.append(struct.unpack('<I', hh.uc.mem_read(handle_r4 + 0x20, 4))[0])
 
         h.hooks[h.native_addrs['capture_done_job']] = on_job_entry
+        h.job_stages = job_stages
 
     h.hooks[h.native_addrs['dev_get']] = lambda hh: hh.ret(dev_addr)
     h.hooks[fn_addr] = on_vdf_finish
@@ -605,7 +609,7 @@ def test_cp_vdf_stock_continuation_prevents_double_finish_and_premature_job():
 
     h.uc.mem_write(handle_0 + 0x20, struct.pack('<I', 6))
     assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
-    assert vdf_calls == [dev_addr] and job_calls == [handle_0]
+    assert vdf_calls == [dev_addr] and job_calls == [handle_0] and h.job_stages == [6]
 
     # Duplicate Stage 6 must NOT fall back into 0x00B15EA4..0x00B15EB0 or enqueue a second job
     assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_0}) == 0
@@ -862,19 +866,23 @@ def test_cp_vdf_preempt_after_initial_token_read_and_gate_fallback():
     assert len(job_calls) == 1, f'after-owned-read preemption ran job {len(job_calls)} times'
     assert struct.unpack('<2I', h.uc.mem_read(slot_0, 8)) == (frame_a | 3, 0x5050)
 
-    # Gate-closed fallback on a fresh type-2 frame must also acquire CONSUMED so Stage 6 won't re-run VDF
+    # Finding 17: Gate-closed Stage 4 fallback must preserve upstream semantics:
+    # Stage 4 leaves slot EMPTY@epoch and runs native path (job@stage=4), then Stage 6
+    # ALSO runs its own native completion (job@stage=6) -> finish=2, job=2, job@stage=[4, 6].
     vdf_calls.clear()
     job_calls.clear()
+    h.job_stages.clear()
     handle_1 = 0x01A31F4C + 52 * 68
     slot_1 = 0x02880040 + 52 * 8
     _write_precache_handle(h, handle_1, frame_a, stage=4, tag=0x5252)
     h.uc.mem_write(0x01A53417, b'\x01')  # close VDF gate -> forces Stage 4 fallback path
     assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1}) == 0
-    assert len(vdf_calls) == 1 and len(job_calls) == 1
-    assert struct.unpack('<2I', h.uc.mem_read(slot_1, 8)) == (frame_a | 3, 0x5252)
+    assert len(vdf_calls) == 1 and len(job_calls) == 1 and h.job_stages == [4]
+    assert struct.unpack('<2I', h.uc.mem_read(slot_1, 8)) == (0, 0)  # slot stays EMPTY@epoch
     h.uc.mem_write(handle_1 + 0x20, struct.pack('<I', 6))
     assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_1}) == 0
-    assert len(vdf_calls) == 1 and len(job_calls) == 1
+    assert len(vdf_calls) == 2 and len(job_calls) == 2 and h.job_stages == [4, 6]
+    assert struct.unpack('<2I', h.uc.mem_read(slot_1, 8)) == (frame_a | 3, 0x5252)
 
 
 def test_cp_vdf_handle_reallocation_before_cas_never_pollutes_new_frame():

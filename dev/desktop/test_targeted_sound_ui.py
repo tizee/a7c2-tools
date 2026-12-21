@@ -13,8 +13,7 @@ def app():return W.QApplication.instance() or W.QApplication([])
 def test_local_firmware_dependencies_and_mandatory_voice_cleanup(app):
     with patch.object(window,'load_settings',return_value={}):view=window.Window()
     assert view.local_voice.isChecked() and not view.local_voice.isEnabled()
-    assert not hasattr(view,'local_precapture')
-    assert not any('预拍摄' in box.text() for box in view.pages.widget(9).findChildren(W.QCheckBox))
+    assert hasattr(view,'local_precapture') and not view.local_precapture.isChecked()
     assert view.firmware_args()['precapture'] is False
     assert all(box.isChecked() for box in (view.local_fl23,view.local_wb,view.local_sound,view.local_looks,
         view.local_vertical,view.local_presets,view.local_ssh))

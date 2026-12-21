@@ -24,7 +24,7 @@
 | **仅半按快门触发（禁 AF-ON 触发）** | `src/precapture/native/ap_bridge.c` (`bridge_shooting`) | 平时用 AF-ON 持续追焦、构图时零额外预拍功耗，只在准备按快门前短时半按才缓存。 |
 | **恢复真实 500ms 档位 + 800ms 硬上限** | `src/precapture/native/pc_core.c` (`PC_TIME_TABLE_MS`, `pc_clamp_window_ms`) | 修复上游研究补丁把索引 14 从 500ms 暗改为 800ms 的问题；默认高能效窗口 500ms（约 5 帧 @10fps），相比 800ms 降低约 35–40% 缓冲驻留与写卡发热，同时将任何更高请求安全钳位在 800ms。 |
 | **RAW 内存池水位主动丢旧帧** | `src/precapture/native/pc_core.c` (`pc_should_discard_raw`) | 按压缩/无损/未压缩 RAW 权重（1/2/4）监控原生池 `0x01A3F380`，加入无符号减法防下溢保护，余量不足 `2 × weight` 时调用 `native_cp_discard` 主动淘汰最老缓存帧。 |
-| **模式退出强制关闸 + 电子快门声互斥** | `ap_stubs.S` (`bridge_exit_still`) + `src/desktopapp/firmwarefeatures.py` (`options`) | 离开照片模式前同步发 `0x4173` 关闭预拍；构建期 Fail-Fast 拒绝「预拍摄 + 电子快门自定义声音」未验收并发组合（允许单独保留机械快门自定义声音）。 |
+| **模式退出强制关闸 + 原厂声音守卫共存** | `ap_stubs.S` (`bridge_exit_still`) + 原厂 CP `0x0049B552` | 离开照片模式前同步发 `0x4173` 关闭预拍；电子/机械快门自定义声音与预拍摄零字节冲突并完整保留原厂 `0x0049B552` 半按预缓存静音守卫，允许同时启用。 |
 
 ---
 
@@ -112,6 +112,24 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
 - **`raw_pressure_owner`（`0x00B11F46`）**：在 `native_cp_prune` 之后检查 RAW 池压力，防止未压缩 RAW 长时间半按把缓冲打爆。
 - **`pair_mark` / `pair_stop_*` / `pair_fallback`（`0x00458AC4/E7C/EE2`, `0x00AE23DA`）**：用 64 位原子 CAS 维护 `(owner, bitmap[0..12])` 接收器配对状态，修复四核 SMP 并发竞争与松键后残余接收器泄漏。
 
+### 预拍摄与电子快门声音的共存机制（原厂 `0x0049B552` 静音守卫）
+
+在 Sony 官方支持预拍摄的机身（ILCE-9M3 / ILCE-1M2 / α7 V）上，预拍摄与电子快门声音（`Audio Signal(Shooting)`）并不互斥：半按预缓存期保持静音，全按正式连拍落盘时再播放电子快门音作为拍摄反馈。
+
+对官方 A7C II 2.01 `cpapp-b.bin` 的快门音分发入口（文件偏移 `0x393552` / `VA 0x0049B552`）反汇编确认，Sony 已在固件中内置了同一逻辑：
+
+```asm
+0049B552  ldr   r0, [r4, r0]    ; 读取 frame + 0x66E8 (capture_type)
+0049B554  cmp   r0, #2          ; 是否为 type-2 预拍摄帧？
+0049B556  bne   +8              ; 非预拍摄帧进入正常声音分发
+0049B558  movw  r0, #0x66EC     ; 读取 frame + 0x66EC（预缓存未提交标记）
+0049B55C  ldr   r0, [r4, r0]
+0049B55E  adds  r0, #1          ; 检查是否为 0xFFFFFFFF (-1)
+0049B560  beq   +170            ; 若为 -1（半按预缓存态），跳过发声
+```
+
+`src/shutter_sound/candidate.py` 仅修改 `0x393570` 之后的分支表与电子快门门控，与预拍摄补丁零字节重叠，且逐字节保留了上述 `0x393552..0x393562` 原厂预缓存静音守卫（已由 `dev/desktop/test_precapture_integration.py` 做回归断言）。因此 CLI 与桌面 GUI 均允许「预拍摄 + 默认／电子／机械／双选快门自定义声音」同时构建；实机验收时需确认半按预缓存期静音、全按连拍期正常发声且不卡顿。
+
 ---
 
 ## 4. 模块与代码索引
@@ -125,7 +143,7 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
 | `src/precapture/native/ap_bridge.c`, `ap_stubs.S`, `ap_link.ld` | AP 侧桥接与模式退出桩（链接至 `0x051A6D00`） |
 | `src/precapture/build_native.py` | 版本无关 `zig cc` 交叉编译器封装（不锁定 Zig 版本，动态读 ELF `.symtab`） |
 | `src/precapture/patch.py` | AP/CP 文件级预像校验补丁、跳板拼装、64 B `state_init` 与精确逆向自检 |
-| `src/desktopapp/firmwarefeatures.py` | 组合依赖校验、电子快门自定义声音互斥门控、`Composition` 单字节冲突检查 |
+| `src/desktopapp/firmwarefeatures.py` | 组合依赖校验、预拍摄与声音/外观共存组合、`Composition` 单字节冲突检查 |
 | `dev/offline_audit/test_precapture_core.c` | 宿主机 ASan+UBSan+`llvm-cov` C11 单元测试（由 `check_native.sh` 执行） |
 | `dev/offline_audit/Precapture.tla`, `.cfg` | AP↔CP 协议、并发抢占与延迟/旧 generation 事件过滤的 TLA+ 模型（`warpspec` + `TLC`） |
 | `dev/offline_audit/PrecaptureVdf.tla`, `.cfg` | 5 态 VDF 令牌生命周期与跨核阶段 4/6/重分配交错的独立 TLA+ 模型（`warpspec` + `TLC`） |
@@ -154,9 +172,9 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
   dev/desktop/test_precapture_integration.py \
   dev/offline_audit -q
 
-# 4. 生成包含预拍摄的离线候选固件（自动失效 WBI，不含电子快门自定义声音）
+# 4. 生成包含预拍摄的离线候选固件（自动失效 WBI，可与快门声音、外观、竖屏、白平衡共存）
 .venv/bin/python dev/firmware/build.py /path/to/official-2.01/BODYDATA.DAT \
-  --output /tmp/a7c2-precapture-out --precapture --vertical --whitebalance --ssh
+  --output /tmp/a7c2-precapture-out --precapture --sound --vertical --whitebalance --ssh
 ```
 
 ### 已完成离线证据 vs 未完成实机验收
@@ -165,8 +183,8 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
   - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（31/31）、96.94% 行覆盖（443/457），包含 `PC_PENDING_CLAIMING` 生产者 CAS 互斥、不可变 `pc_reply_t` 单点释放快照与带分配纪元防 ABA 的统一 VDF 所有权核心。
   - `Precapture.tla`（11,273 生成状态、2,940 独立状态、深度 23）与 `PrecaptureVdf.tla`（34,651 生成状态、10,602 独立状态、深度 47，无合成回退守卫，覆盖 `FallbackPreservesStage6`、`Stage6EmptyEntersNative`、`EarlyJobOnlyAtStage6`、`EarlyAtMostOneFinish`、`NoStaleClaim`）在 `warpspec` 与 `TLC` 双引擎下 0 反例通过，并通过阶段 6 跳过空槽、回退写 `CONSUMED`、无纪元空槽 ABA、缺失 owner 守卫、旧 generation 事件及回包串号/重复释放等突变测试。
   - Unicorn 对实际编译产物、官方 2.01 `0x00B15EA4..0x00B15EB2` 原生 continuation 以及独立双栈双上下文抢占实验实测确认：`time_idx=14 -> 500ms`、AF-ON 归一半按、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离、正常提前路径 `job@stage=[6]`、门关闭回退保留上游 `finish=2, job=2, job@stage=[4, 6]`、首次读槽后 / `device_state_getter` 前 / `vtbl+0x1C` 后 / `RESERVED` 内抢占均保持 `VDF=1, job=1`、CAS 前实时 `cp_pool_allocate_clear` 重分配零旧槽污染且新帧正常完成、普通非预拍帧保持原生路径，以及补丁内 `frame` 零越界读（`UC_HOOK_MEM_READ` 实测）。
-  - 官方 2.01 生产组合矩阵与完整候选固件构建（独立预拍、预拍+外观+FL23、预拍+外观+FL23+竖屏+白平衡+机械快门声）全部通过 `firmwarefeatures.compose()`、`Composition` 零冲突检查、`fixedbankcode.inspect()`、`WBI2 -> WBI3` 单字节审计、`e2fsck`、Python/C `pc_ctx_init()` 64 字节一致，以及代码槽 + 状态槽（含 Unicorn 启动桩）全链路重定位校验。
-- **未验证（实机）**：实机冷启动、长时间半按发热/功耗实测、RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合、以及与电子快门自定义声音的并发。
+  - 官方 2.01 生产组合矩阵与完整候选固件构建（独立预拍、预拍+外观+FL23、预拍+外观+FL23+竖屏+白平衡+电子与机械双选自定义声音）全部通过 `firmwarefeatures.compose()`、`Composition` 零冲突检查、`fixedbankcode.inspect()`、原厂 `0x0049B552` 半按静音守卫逐字节保留校验、`WBI2 -> WBI3` 单字节审计、`e2fsck`、Python/C `pc_ctx_init()` 64 字节一致，以及代码槽 + 状态槽（含 Unicorn 启动桩）全链路重定位校验。
+- **未验证（实机）**：实机冷启动、长时间半按发热/功耗实测、门关闭场景成片、RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及预拍摄半按静音 + 全按电子快门自定义声音的实机听感与并发流畅度。
 
 ---
 

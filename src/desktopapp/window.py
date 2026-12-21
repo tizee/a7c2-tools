@@ -523,7 +523,7 @@ class Window(W.QMainWindow):
                     fl23=self.local_fl23.isChecked(),whitebalance=self.local_wb.isChecked(),
                     sound=self.local_sound.isChecked(),ssh=self.local_ssh.isChecked(),
                     custom_looks=self.local_looks.isChecked(),vertical=self.local_vertical.isChecked(),
-                    precapture=False,voice_cleanup=True,
+                    precapture=self.local_precapture.isChecked(),voice_cleanup=True,
                     automatic_identity=True,
                     looks=custom,custom_sound=self.firmware_sound_args(),
                     preset_pack=presets.PACK if self.local_looks.isChecked() and self.local_presets.isChecked() else None)
@@ -557,6 +557,9 @@ class Window(W.QMainWindow):
         self.local_voice.setChecked(True);self.local_voice.setEnabled(False)
         self.local_ssh=W.QCheckBox('加入索尼云创内置接口');self.local_ssh.setChecked(True)
         self.local_ssh.setToolTip('需要先应用自定义外观。')
+        self.local_precapture=W.QCheckBox('加入预拍摄（实验功能：500ms 默认／800ms 上限，仅半按触发）')
+        self.local_precapture.setChecked(False)
+        self.local_precapture.setToolTip('需要本机已安装 zig 编译器。与电子／机械快门声音共存（原厂 0x0049B552 守卫保持半按预缓存静音）；尚未完成实机验收。')
         layout.addWidget(self.local_looks)
         self.local_looks_panel=W.QFrame();self.local_looks_panel.setProperty('subpanel',True)
         looks=W.QVBoxLayout(self.local_looks_panel);looks.setContentsMargins(16,12,16,14);looks.setSpacing(10)
@@ -645,7 +648,14 @@ class Window(W.QMainWindow):
             self.firmware_sound_panel.setVisible(enabled and self.local_custom_sound.isChecked())
         self.local_sound.toggled.connect(refresh_sound)
         self.local_sound_choices.idToggled.connect(lambda _index,_checked:refresh_sound());refresh_sound()
-        for item in (self.local_vertical,self.local_ssh):sound_layout.addWidget(item)
+        self.local_precapture_note=W.QLabel(
+            '实验功能（尚未完成实机验收）：可与电子／机械快门声音共存（原厂 0x0049B552 守卫保持半按预缓存静音）；生成时需本机已安装 zig。')
+        self.local_precapture_note.setWordWrap(True);self.local_precapture_note.setProperty('note',True)
+        self.local_precapture_note.setVisible(False)
+        self.local_precapture.toggled.connect(self.local_precapture_note.setVisible)
+        for item in (self.local_vertical,self.local_ssh,self.local_precapture):sound_layout.addWidget(item)
+        pc_note_row=W.QHBoxLayout();pc_note_row.setContentsMargins(28,0,0,6);pc_note_row.addWidget(self.local_precapture_note)
+        sound_layout.addLayout(pc_note_row)
         layout=page_layout
         self.firmware_config_notice=W.QLabel(reloadguide.PREFLASH_SETTINGS+
             '已授信的机身只需写配置；卡刷包沿用原厂设置迁移，不在更新末尾执行额外配置脚本。'

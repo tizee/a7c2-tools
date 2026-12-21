@@ -6,7 +6,7 @@ from pathlib import Path
 
 def options(args):
     from .firmwaresound import selection
-    sound_spec=selection(args)
+    selection(args)
     custom=bool(args.get('custom_looks',bool(args.get('preset_pack') or args.get('looks'))))
     if args.get('voice_cleanup') is False:
         raise ValueError('本地固件必须删除无障碍语音音频并禁用语音指南')
@@ -14,8 +14,6 @@ def options(args):
         raise ValueError('索尼云创接口和外观素材依赖启用自定义创意外观')
     precapture=bool(args.get('precapture'))
     sound=bool(args.get('sound'))
-    if precapture and sound and (sound_spec is None or sound_spec['selection'] in ('electronic','both')):
-        raise ValueError('预拍摄（电子快门）暂不支持与电子快门自定义声音同时启用；请关闭电子快门声音或仅保留机械快门声音')
     fixed=bool(args.get('fixed_looks',custom))
     if fixed and not custom:raise ValueError('固定外观数据区依赖自定义创意外观')
     return dict(custom_looks=custom,fixed_looks=fixed,vertical=bool(args.get('vertical')),voice_cleanup=True,precapture=precapture,

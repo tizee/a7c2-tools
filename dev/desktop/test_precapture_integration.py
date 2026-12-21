@@ -285,10 +285,10 @@ def _write_tone_wav(path):
 @pytest.mark.parametrize('combo_name,extra_args', [
     ('standalone_precapture', dict(precapture=True, custom_looks=False, fl23=False, vertical=False, whitebalance=False, sound=False)),
     ('looks_fl23_precapture', dict(precapture=True, custom_looks=True, fl23=True, vertical=False, whitebalance=False, sound=False)),
-    ('full_coexistence_wb_mech_sound', dict(precapture=True, custom_looks=True, fl23=True, vertical=True, whitebalance=True, sound=True)),
+    ('full_coexistence_wb_both_sound', dict(precapture=True, custom_looks=True, fl23=True, vertical=True, whitebalance=True, sound=True)),
 ])
 def test_real_official_201_production_compose_matrix(tmp_path, official_201_bundle, combo_name, extra_args):
-    """Finding 4: Exercise production firmwarefeatures.compose(), fixedbankcode.inspect(), and WBI."""
+    """Exercise production firmwarefeatures.compose(), fixedbankcode.inspect(), 0x0049B552 mute guard, and WBI."""
     repo_root = Path(__file__).resolve().parents[2]
     portrait_dir = repo_root / 'src/desktopapp/assets/m4-602-portrait'
     if (extra_args['custom_looks'] or extra_args['vertical']) and not portrait_dir.is_dir():
@@ -300,8 +300,8 @@ def test_real_official_201_production_compose_matrix(tmp_path, official_201_bund
 
     args = dict(workspace=str(tmp_path / combo_name), **extra_args)
     if extra_args['sound']:
-        wav = _write_tone_wav(tmp_path / 'mech.wav')
-        args['custom_sound'] = dict(source=str(wav), selection='mechanical')
+        wav = _write_tone_wav(tmp_path / 'both.wav')
+        args['custom_sound'] = dict(source=str(wav), selection='both')
 
     current = official_201_bundle['current']
     records = official_201_bundle['records']
@@ -315,6 +315,11 @@ def test_real_official_201_production_compose_matrix(tmp_path, official_201_bund
     expected_code_va, expected_code_cap = fixedarena.slot_code_va('precapture')
     assert meta['precapture']['cp']['cp_code_va'] == expected_code_va
     assert meta['precapture']['cp']['cp_code_bytes'] <= expected_code_cap
+    # Stock CP pre-buffer shutter-sound mute guard (VA 0x0049B552 / file 0x393552):
+    # capture_type == 2 && frame[0x66EC] == -1 -> beq +170 (skip shutter sound during half-press).
+    stock_mute_guard = bytes.fromhex('2058022804d146f2ec602058013055d0')
+    assert current['cpapp-b.bin'][0x393552:0x393562] == stock_mute_guard
+    assert target['cpapp-b.bin'][0x393552:0x393562] == stock_mute_guard
 
     if extra_args['custom_looks']:
         fixedbankcode.inspect(target['cpapp-b.bin'])

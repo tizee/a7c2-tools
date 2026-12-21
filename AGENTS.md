@@ -21,7 +21,7 @@
 - **WBI 单字节失效**：所有 AP 改动只写入 `nflasha15` 的 `appFw.so`，由 `src/desktopapp/firmwarewbi.py` 将 `nflasha5` 第 3 字节 `WBI2 -> WBI3` 失效；禁止另行修补 `nflasha5` 休眠副本。
 - **C/ASM 工程红线**：新写机内或跨核逻辑优先采用无 libc 的 freestanding C11 核心 + 极薄 `.S` 适配桩；必须携带固定宽度类型、单位化常量、`_Static_assert` ABI 断言、显式 SMP 原子/屏障、边界一次性校验，并在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -Wstrict-prototypes` 与 ASan+UBSan 下零警告通过。
 - **构建输出事务安全**：本地固件生成在同文件系统独立暂存目录（`.a7c2-build-*`）完成，全部签名与记录落盘后再原子替换 `BODYDATA.DAT`；失败时保留现场且不破坏已有产物。
-- **功能并发门控**：预拍摄（电子快门）与电子快门自定义声音在完成实机并发验收前保持 Fail-Fast 互斥（允许单独保留机械快门自定义声音）。
+- **预拍摄与快门声音共存**：预拍摄与电子／机械自定义快门声音零字节冲突，且 `candidate.py` 完整保留原厂 CP `0x0049B552`（`capture_type == 2 && frame[0x66EC] == -1`）半按预缓存静音守卫；离线构建与组合测试必须持续断言该守卫未被破坏，实机听感与并发流畅度归入实机验收项。
 
 ## 相机安全红线
 

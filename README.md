@@ -4,7 +4,7 @@
 
 适用于 **Sony A7C II（ILCE-7CM2，官方固件 2.01）** 的独立维护固件定制与桌面工具仓库，基于上游 [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools)（`v3.11`）演进。支持本地卡刷固件生成、FL2／FL3、自定义创意外观（A7Look /2 与 LUT/DCP 转换）、快门声音、竖屏显示、自动白平衡优化、原厂功能恢复以及基于共享 `A7_FIXED` 底座的实验性预拍摄（Pre-Capture）集成。
 
-[开发说明](docs/development.md) · [硬件架构参考](docs/architecture/hardware.md) · [预拍摄技术文档](docs/architecture/precapture.md) · [更新日志](docs/changelog.md) · [来源与许可](docs/notices.md)
+[开发说明](docs/development.md) · [硬件架构参考](docs/architecture/hardware.md) · [预拍摄技术文档](docs/architecture/precapture.md) · [固件更新原理](docs/architecture/firmware-update.md) · [更新日志](docs/changelog.md) · [来源与许可](docs/notices.md)
 
 > [!WARNING]
 >
@@ -132,6 +132,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | [docs/development.md](docs/development.md) | 架构总览、模块关系与历史设计演进 |
 | [docs/architecture/hardware.md](docs/architecture/hardware.md) | Sony A7C II 硬件、AP/CP 双核地址空间、闪存分区、UIPC/ISP/BK4/OSD/USB 技术参考 |
 | [docs/architecture/precapture.md](docs/architecture/precapture.md) | 预拍摄系统设计、共享 `A7_FIXED` 布局、C11 核心与离线验证矩阵 |
+| [docs/architecture/firmware-update.md](docs/architecture/firmware-update.md) | 卡刷签名与版本门禁、签名身份、刷前配置、回滚与恢复原厂流程，以及历次踩坑记录 |
 | [docs/lut-formats.md](docs/lut-formats.md) | `.a7look` 格式、色彩空间与 LUT/DCP 转换约定 |
 | [docs/changelog.md](docs/changelog.md) | 版本变更与实机／离线验收边界记录 |
 | [docs/notices.md](docs/notices.md) | 第三方源码许可、研究致谢与完整风险声明 |

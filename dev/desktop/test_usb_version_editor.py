@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import pytest
 from PySide6 import QtWidgets as W
-from desktopapp import usbrecovery,window,worker,jobs,reloadguide
+from desktopapp import usbrecovery,usbsettings,window,worker,jobs,reloadguide
 from looktool import devicesession
 from test_card_recovery import Camera
 
@@ -52,6 +52,27 @@ def test_version_action_routes_and_ui_preserves_requested_target(tmp_path,monkey
         notes=' '.join(x.text()for x in view.findChildren(W.QLabel))
         assert '包头版本仍为 3.10'not in notes
     finally:view.close()
+
+
+@pytest.mark.parametrize('raw,ok',[(b'\x01\x02',True),(b'\x10\x03',True),(b'\x11\x03',True),(b'\x12\x03',True),
+    (b'\x00\x04',True),(b'\x00\x02',False),(b'\x09\x03',False),(b'\x1a\x03',False),(b'\x01',False)])
+def test_preflash_accepts_stock_201_and_tool_310_plus(raw,ok):
+    assert usbsettings.supported_version(raw) is ok
+
+
+def test_preflash_rejects_unsupported_version_before_reading_programs(tmp_path):
+    class VersionOnly:
+        def __init__(self):self.paths=[]
+        def __enter__(self):return self
+        def __exit__(self,*exc):return False
+        def read(self,path):
+            self.paths.append(path);return b'\x00\x02'
+    camera=VersionOnly()
+    transport=SimpleNamespace(wait_normal_return=lambda seconds:True)
+    with patch.object(devicesession,'modules',return_value=(transport,None)):
+        with pytest.raises(ValueError,match='3.10 及以上'):
+            usbsettings.run(dict(workspace=str(tmp_path/'settings'),fl23=True,power_confirmed=True),tmp_path,factory=lambda expected:camera)
+    assert camera.paths==['/setting/updater/dat4']
 
 
 def test_preflash_notice_does_not_order_cold_restart_before_card_update():

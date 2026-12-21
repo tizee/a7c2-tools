@@ -20,6 +20,14 @@ def targets(args):
     return fields
 
 
+def supported_version(raw):
+    """Accept stock 2.01 or a tool-built 3.10+ header in Sony's two-byte BCD dat4 (minor first)."""
+    if len(raw) != 2 or any((v >> 4) > 9 or (v & 15) > 9 for v in raw):
+        return False
+    minor, major = ((v >> 4) * 10 + (v & 15) for v in raw)
+    return (major, minor) == (2, 1) or (major, minor) >= (3, 10)
+
+
 def plan(args, ap, ram, saved):
     from looktool import device_layout, devicesettings, voicelock, verticalpersist
     device_layout.structural_ap(ap)
@@ -118,8 +126,8 @@ def run(args, job, *, factory=None):
             version = camera.read('/setting/updater/dat4')
             owner.state['version_hex'] = version.hex()
             owner.save()
-            if version not in (b'\x01\x02', b'\x10\x03', b'\x11\x03'):
-                raise ValueError('刷前配置仅支持官方 2.01 或现有 3.10／3.11；本次尚未写入设置')
+            if not supported_version(version):
+                raise ValueError('刷前配置仅支持官方 2.01 或本工具 3.10 及以上版本；本次尚未写入设置')
             print('读取当前程序与设置，准备刷前配置…', flush=True)
             ap = camera.read('/usr/lib/appFw.so')
             cp = camera.read('/cp/cpapp-b.bin')

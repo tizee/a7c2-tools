@@ -404,8 +404,10 @@ uint32_t pc_cp_lamp_suppress_impl(uintptr_t handle) {
 /* Capture start 0x0047511C, r0 = capture context (CP 0x00B0E1A4). Returns the
  * request CapMode the stock code was about to load from ctx+0x158. */
 uint32_t pc_cp_capmode_fold_impl(uintptr_t ctx) {
-    uint32_t cap_mode = pc_request_cap_mode(rd_u32(ctx + 0x158U), rd_u8(ctx + 0xD8FU));
+    uint32_t precapture = rd_u8(ctx + 0xD8FU);
+    uint32_t cap_mode = pc_request_cap_mode(rd_u32(ctx + 0x158U), precapture);
     wr_u32(ctx + 0x158U, cap_mode);
+    wr_u32(ctx + 0x148U, pc_request_speed_code(cap_mode, rd_u32(ctx + 0x148U), precapture));
     return cap_mode;
 }
 
@@ -424,6 +426,13 @@ uint32_t pc_cp_lo_interval_impl(uint32_t row, uint32_t col) {
         }
     }
     return pc_lo_interval_ms(native_ms);
+}
+
+#define CP_CAM_VA 0x0165A720U   /* camera settings; +0x128 = user's speed code */
+
+/* Speed-2 interval branches (0x004A03E4, 0x004A0436): returns pc_interval_row_t. */
+uint32_t pc_cp_interval_row_impl(void) {
+    return (uint32_t)pc_interval_row(rd_u32(CP_CAM_VA + 0x128U));
 }
 
 void pc_cp_pair_mark_impl(uint32_t owner, uint32_t slot) {

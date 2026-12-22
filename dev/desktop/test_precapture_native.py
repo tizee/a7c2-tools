@@ -1174,11 +1174,11 @@ def test_cp_frame_null_and_alignment_guards_before_dereference():
 
 
 def test_cp_capmode_fold_routes_lo_precapture_through_capmode_1():
-    """Lo (CapMode 0x1A) precapture requests reuse the CapMode-1 pipeline.
+    """Capture-start fold for precapture requests (hook 0x0047511C).
 
-    Hook 0x0047511C replaces `ldr.w r0, [r6, #0x158]` next to Sony's own capture-start
-    folds (0x21 -> 1, 2 -> 0x17). It must hand the folded CapMode back in r0, store it
-    in the request copy, and leave every other request untouched.
+    Lo (CapMode 0x1A) becomes CapMode 1, and in CapMode 1 the Hi/Mid speed codes (0/1)
+    become 2, the code path Lo proved smooth on hardware. The hook hands the folded
+    CapMode back in r0, writes both request fields, and leaves other requests untouched.
     """
     compiled = compile_precapture()
     h = CPHarness(compiled['cp'])
@@ -1186,45 +1186,65 @@ def test_cp_capmode_fold_routes_lo_precapture_through_capmode_1():
     h.uc.mem_map(_align_down(resume), 0x1000)
     ctx = h.SCRATCH + 0x2000
     cases = (
-        (0x1A, 1, 0x01),   # Lo + precapture -> CapMode 1
-        (0x1A, 0, 0x1A),   # Lo without precapture -> native
-        (0x01, 1, 0x01),   # Hi+/Hi/Mid
-        (0x21, 1, 0x21),   # Sony folds 0x21 itself right after the hook
-        (0x17, 1, 0x17),
+        # cap, speed, D8F -> cap, speed
+        (0x1A, 2, 1, 0x01, 2),   # Lo + precapture -> CapMode 1
+        (0x1A, 2, 0, 0x1A, 2),   # Lo without precapture -> native
+        (0x01, 0, 1, 0x01, 2),   # Hi + precapture -> speed code 2
+        (0x01, 1, 1, 0x01, 2),   # Mid + precapture -> speed code 2
+        (0x01, 3, 1, 0x01, 3),   # Hi+ unchanged
+        (0x01, 0, 0, 0x01, 0),   # Hi without precapture -> native
+        (0x21, 0, 1, 0x21, 0),   # Sony folds 0x21 itself right after the hook
+        (0x17, 1, 1, 0x17, 1),
     )
-    for cap_mode, d8f, expect in cases:
+    for cap_mode, speed, d8f, expect_cap, expect_speed in cases:
+        h.uc.mem_write(ctx + 0x148, struct.pack('<I', speed))
         h.uc.mem_write(ctx + 0x158, struct.pack('<I', cap_mode))
         h.uc.mem_write(ctx + 0xD8F, bytes([d8f]))
         regs = {UC_ARM_REG_R6: ctx, UC_ARM_REG_R1: 0x1111, UC_ARM_REG_R2: 0x2222, UC_ARM_REG_R3: 0x3333}
         sp0 = h.STACK + 0xE000
         r0 = h.run(h.veneers['cp_capmode_fold'], regs=regs, stop_at=resume)
-        stored = struct.unpack('<I', bytes(h.uc.mem_read(ctx + 0x158, 4)))[0]
-        assert (r0, stored) == (expect, expect), f'CapMode {cap_mode:#x}, D8F={d8f}'
+        got_cap, = struct.unpack('<I', bytes(h.uc.mem_read(ctx + 0x158, 4)))
+        got_speed, = struct.unpack('<I', bytes(h.uc.mem_read(ctx + 0x148, 4)))
+        assert (r0, got_cap, got_speed) == (expect_cap, expect_cap, expect_speed), \
+            f'CapMode {cap_mode:#x} speed {speed} D8F={d8f}'
         assert h.uc.reg_read(UC_ARM_REG_SP) == sp0
         assert [h.uc.reg_read(r) for r in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R6)] == \
             [0x1111, 0x2222, 0x3333, ctx]
 
 
 def test_cp_lo_interval_fills_capmode1_speed2_row():
-    """CapMode-1 interval switch 0x004A0370 has no speed-2 (Lo) row: the stock branch logs
-    FATAL and returns 0 (free-running). The hook returns Sony's Lo table entry
-    0x0110F5E8[r6][r5] when present, else the 333 ms spec interval, and resumes at 0x004A0306.
+    """Speed-2 branches of the CapMode-1 interval switches in 0x004A0264.
+
+    The user's speed lives in CAM+0x128 (the fold only rewrites the request copy). For
+    Hi/Mid the hooks jump to Sony's own Hi/Mid branches; for Lo the first switch returns
+    Sony's Lo table 0x0110F5E8[r6][r5] (or 333 ms) and the second keeps its native Lo case.
     """
     compiled = compile_precapture()
     h = CPHarness(compiled['cp'])
-    resume = 0x004A0306
-    h.uc.mem_map(_align_down(resume), 0x1000)
-    h.uc.mem_map(0x0110F000, 0x1000)
-    h.uc.mem_map(0x01AC5000, 0x1000)
+    for va in (0x004A0306, 0x0110F000, 0x01AC5000, 0x0165A000):
+        h.uc.mem_map(_align_down(va), 0x1000)
+    h.uc.mem_write(_align_down(0x004A0306), b'\xff\xde' * 0x800)   # udf: a wrong path faults
     native_ms = 0x01AC56DE
     h.uc.mem_write(native_ms, struct.pack('<H', 320))
     h.uc.mem_write(0x0110F5E8, struct.pack('<II', native_ms, 0))      # row 0: col 0 set, col 1 empty
-    cases = ((0, 0, 320), (0, 1, 333), (2, 1, 333), (3, 0, 333))
-    for row, col, expect in cases:
+    cam_speed = 0x0165A720 + 0x128
+
+    def run(hook, user_speed, stop, row=0, col=0):
+        h.uc.mem_write(cam_speed, struct.pack('<I', user_speed))
         sp0 = h.STACK + 0xE000
         regs = {UC_ARM_REG_R6: row, UC_ARM_REG_R5: col, UC_ARM_REG_R1: 0x1111, UC_ARM_REG_R2: 0x2222, UC_ARM_REG_R3: 0x3333}
-        r0 = h.run(h.veneers['cp_lo_interval'], regs=regs, stop_at=resume)
-        assert r0 == expect, f'row {row} col {col}'
+        r0 = h.run(h.veneers[hook], regs=regs, stop_at=stop)
         assert h.uc.reg_read(UC_ARM_REG_SP) == sp0
         assert [h.uc.reg_read(r) for r in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R5, UC_ARM_REG_R6)] == \
             [0x1111, 0x2222, 0x3333, col, row]
+        return r0
+
+    # First switch (0x004A0370): Hi/Mid -> Sony's case 0/1 code; Lo -> Lo row value at 0x004A0306.
+    run('cp_lo_interval', 0, 0x004A0382)
+    run('cp_lo_interval', 1, 0x004A03CC)
+    for row, col, expect in ((0, 0, 320), (0, 1, 333), (2, 1, 333), (3, 0, 333)):
+        assert run('cp_lo_interval', 2, 0x004A0306, row, col) == expect, f'row {row} col {col}'
+    # Second switch (0x004A0392): Hi/Mid -> Sony's case 0/1 code; Lo -> native case 2 continues.
+    run('cp_lo_interval_alt', 0, 0x004A039A)
+    run('cp_lo_interval_alt', 1, 0x004A0420)
+    assert run('cp_lo_interval_alt', 2, 0x004A043A) == 0x0000F5E8

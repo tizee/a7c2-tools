@@ -301,6 +301,23 @@ uint32_t pc_lo_interval_ms(uint32_t native_ms) {
     return (native_ms != 0U) ? native_ms : PC_LO_CONT_INTERVAL_MS;
 }
 
+/* Hi/Mid black out during continuous shooting; Hi+ and the folded Lo (CapMode 1,
+ * speed code 2) do not, whatever the interval (3.16: Lo 333 ms smooth). Precapture
+ * Hi/Mid requests therefore take speed code 2 in the request copy; CAM+0x128 keeps the
+ * user's speed, and the speed-2 interval branches send Hi/Mid back to Sony's own
+ * Hi/Mid interval code (pc_interval_row). */
+uint32_t pc_request_speed_code(uint32_t cap_mode, uint32_t speed, uint32_t precapture_request) {
+    return (precapture_request != 0U && cap_mode == PC_CAP_MODE_CONT &&
+            (speed == PC_SPEED_HI || speed == PC_SPEED_MID)) ? PC_SPEED_LO : speed;
+}
+
+pc_interval_row_t pc_interval_row(uint32_t user_speed) {
+    if (user_speed == PC_SPEED_HI) {
+        return PC_INTERVAL_ROW_HI;
+    }
+    return (user_speed == PC_SPEED_MID) ? PC_INTERVAL_ROW_MID : PC_INTERVAL_ROW_LO;
+}
+
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index) {
     if (out_index == NULL || handle_va < PC_HANDLE_BASE_VA) {
         return PC_STATUS_ERR_ARG;

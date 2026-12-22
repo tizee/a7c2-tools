@@ -199,6 +199,19 @@ static void test_raw_pressure_and_frame_meta(void) {
     assert(pc_lo_interval_ms(0U) == PC_LO_CONT_INTERVAL_MS);
     assert(pc_lo_interval_ms(320U) == 320U);
     assert(PC_LO_CONT_INTERVAL_MS == 333U);
+
+    /* Hi/Mid precapture requests in CapMode 1 use speed code 2 (Lo's smooth path). */
+    assert(pc_request_speed_code(PC_CAP_MODE_CONT, PC_SPEED_HI, 1U) == PC_SPEED_LO);
+    assert(pc_request_speed_code(PC_CAP_MODE_CONT, PC_SPEED_MID, 1U) == PC_SPEED_LO);
+    assert(pc_request_speed_code(PC_CAP_MODE_CONT, PC_SPEED_HI_PLUS, 1U) == PC_SPEED_HI_PLUS);
+    assert(pc_request_speed_code(PC_CAP_MODE_CONT, PC_SPEED_HI, 0U) == PC_SPEED_HI);
+    assert(pc_request_speed_code(PC_CAP_MODE_CONT_21, PC_SPEED_HI, 1U) == PC_SPEED_HI);
+    assert(pc_request_speed_code(PC_CAP_MODE_CONT, PC_SPEED_LO, 1U) == PC_SPEED_LO);
+    /* Speed-2 interval branches pick the row by the user's speed (CAM+0x128). */
+    assert(pc_interval_row(PC_SPEED_HI) == PC_INTERVAL_ROW_HI);
+    assert(pc_interval_row(PC_SPEED_MID) == PC_INTERVAL_ROW_MID);
+    assert(pc_interval_row(PC_SPEED_LO) == PC_INTERVAL_ROW_LO);
+    assert(pc_interval_row(PC_SPEED_HI_PLUS) == PC_INTERVAL_ROW_LO);
 }
 
 static void test_tokens_pairs_and_fastoff(void) {

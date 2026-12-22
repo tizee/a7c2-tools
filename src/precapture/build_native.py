@@ -30,7 +30,7 @@ CP_REQUIRED_SYMBOLS = (
     'cp_prequeue_prepare', 'cp_prequeue_no_alias', 'cp_prequeue_finish',
     'cp_capture_done_token', 'cp_pool_allocate_clear', 'raw_pressure_owner',
     'precache_exposure_filter', 'pair_mark', 'pair_stop_bypass', 'pair_stop_normal',
-    'pair_fallback', 'cp_capmode_fold', 'cp_lo_interval',
+    'pair_fallback', 'cp_capmode_fold', 'cp_lo_interval', 'cp_lo_interval_alt',
 )
 
 AP_REQUIRED_SYMBOLS = ('bridge_setting', 'bridge_shooting', 'bridge_exit_still')

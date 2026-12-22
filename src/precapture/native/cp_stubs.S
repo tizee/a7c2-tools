@@ -284,19 +284,52 @@ cp_capmode_fold:
     JUMP_THUMB 0x00475121
 .size cp_capmode_fold, .-cp_capmode_fold
 
-/* Hook 0x004A03E4 -> cp_lo_interval (speed-2 FATAL branch of the CapMode-1 interval
- * switch; r6 = row, r5 = column; resumes at 0x004A0306 with r0 = interval ms) */
+/* Hook 0x004A03E4 -> cp_lo_interval (speed-2 branch of the first CapMode-1 interval
+ * switch; r6 = row, r5 = column). By the user's speed: Hi/Mid jump to Sony's case 0/1
+ * code; Lo resumes at 0x004A0306 with r0 = Lo row interval (ms). */
 .global cp_lo_interval
 .type cp_lo_interval, %function
 .thumb_func
 cp_lo_interval:
     push {r1-r3, lr}
+    bl pc_cp_interval_row_impl
+    cmp r0, #1
+    beq 1f
+    cmp r0, #2
+    beq 2f
     mov r0, r6
     mov r1, r5
     bl pc_cp_lo_interval_impl
     pop {r1-r3, lr}
     JUMP_THUMB 0x004A0307
+1:
+    pop {r1-r3, lr}
+    JUMP_THUMB 0x004A0383
+2:
+    pop {r1-r3, lr}
+    JUMP_THUMB 0x004A03CD
 .size cp_lo_interval, .-cp_lo_interval
+
+/* Hook 0x004A0436 -> cp_lo_interval_alt (speed-2 case of the second interval switch,
+ * replaces `movw r0, #0xf5e8`). Hi/Mid jump to Sony's case 0/1; Lo keeps native case 2. */
+.global cp_lo_interval_alt
+.type cp_lo_interval_alt, %function
+.thumb_func
+cp_lo_interval_alt:
+    push {r1-r3, lr}
+    bl pc_cp_interval_row_impl
+    pop {r1-r3, lr}
+    cmp r0, #1
+    beq 1f
+    cmp r0, #2
+    beq 2f
+    movw r0, #0xF5E8
+    JUMP_THUMB 0x004A043B
+1:
+    JUMP_THUMB 0x004A039B
+2:
+    JUMP_THUMB 0x004A0421
+.size cp_lo_interval_alt, .-cp_lo_interval_alt
 
 /* Hook 0x00458AC4 -> pair_mark (r4=owner, r1=slot; tail-calls native_emit) */
 .global pair_mark

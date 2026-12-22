@@ -69,6 +69,13 @@ uint32_t pc_request_cap_mode(uint32_t cap_mode, uint32_t precapture_request);
 /* Lo interval in ms for the CapMode-1 interval switch: Sony's value when present. */
 uint32_t pc_lo_interval_ms(uint32_t native_ms);
 
+/* Capture-start speed code for the request copy: in CapMode 1, Hi/Mid precapture
+ * requests use speed code 2; every other request keeps its code. */
+uint32_t pc_request_speed_code(uint32_t cap_mode, uint32_t speed, uint32_t precapture_request);
+
+/* Interval row for the speed-2 branches, by the user's speed (CAM+0x128). */
+pc_interval_row_t pc_interval_row(uint32_t user_speed);
+
 /* Convert native CP handle VA to 0..499 pool index without libcalls. */
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index);
 

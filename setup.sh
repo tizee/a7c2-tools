@@ -23,6 +23,12 @@ SHA_SSH="a42bd6ffa045a9412d55b974d79ea6509692d3744d780fb9921f262d8e74c759"
 SHA_WIN_SRC="fd8ea0c90c99c240b52b080bbe7a45d4fdd68c8e1ae4c9fe4881c2cbad191b3d"
 SHA_GALLERY="b45fad11ba05a783e891d5a670db66d1eb3298b13a70a48424dc5bc74e78f7eb"
 
+# Custom-look compiler calibration data (copied from upstream v3.20 app bundle), pinned separately.
+COMPILER_TAG="${A7C2_COMPILER_ASSETS_TAG:-assets-v3.17}"
+COMPILER_URL="${A7C2_COMPILER_ASSETS_URL:-https://github.com/${ASSETS_REPO}/releases/download/${COMPILER_TAG}}"
+SHA_COMPILER="13491471534e1433abe9f2be5d20254064df52b7285b61faba9a2215331d4949"
+COMPILER_FILES="src/looks/looktool/r5fit/data/context.npz src/looks/looktool/r5fit/data/inputs.npz src/looks/assets/cube-dcp-base.dcp"
+
 MODE="setup"
 INCLUDE_ALL=0
 for arg in "$@"; do
@@ -53,12 +59,12 @@ sha256_file() {
 }
 
 fetch_verified_tar() {
-  local archive="$1" expected_sha="$2" target_dir="$3"
+  local archive="$1" expected_sha="$2" target_dir="$3" base_url="${4:-$ASSETS_URL}"
   local tmp
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/a7c2-setup.XXXXXX")"
   trap 'rm -rf "$tmp"' RETURN
   say "Downloading $archive ..."
-  curl -fsSL --retry 3 "${ASSETS_URL}/${archive}" -o "$tmp/$archive"
+  curl -fsSL --retry 3 "${base_url}/${archive}" -o "$tmp/$archive"
   local actual_sha
   actual_sha="$(sha256_file "$tmp/$archive")"
   if [ "$actual_sha" != "$expected_sha" ]; then
@@ -68,6 +74,11 @@ fetch_verified_tar() {
   mkdir -p "$target_dir"
   tar -xzf "$tmp/$archive" -C "$target_dir"
   ok "$archive verified and extracted -> $target_dir"
+}
+
+compiler_data_present() {
+  local f
+  for f in $COMPILER_FILES; do [ -f "$f" ] || return 1; done
 }
 
 check_python_runtime() {
@@ -121,6 +132,12 @@ check_all() {
     ok "SSH Dropbear ARM64 assets (desktop-assets/ssh/)"
   else
     bad "SSH Dropbear assets missing" "Run ./setup.sh"
+  fi
+
+  if compiler_data_present; then
+    ok "Look compiler calibration data (${COMPILER_TAG}: context.npz, inputs.npz, cube-dcp-base.dcp)"
+  else
+    bad "Look compiler calibration data missing (custom A7Look generation unavailable)" "Run ./setup.sh"
   fi
 
   if [ "$MISSING" -ne 0 ]; then
@@ -190,6 +207,10 @@ fi
 if [ ! -x desktop-assets/ssh/dropbear ] || [ ! -f desktop-assets/ssh/password.hash ]; then
   fetch_verified_tar "a7c2-ssh-dropbear-arm64.tar.gz" "$SHA_SSH" "desktop-assets"
   chmod +x desktop-assets/ssh/dropbear
+fi
+
+if ! compiler_data_present; then
+  fetch_verified_tar "a7c2-look-compiler-data.tar.gz" "$SHA_COMPILER" "." "$COMPILER_URL"
 fi
 
 if [ "$INCLUDE_ALL" = "1" ]; then

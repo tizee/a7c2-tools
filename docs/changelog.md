@@ -5,6 +5,8 @@
 - 桌面 GUI 本地构建默认勾选预拍摄；CLI 仍需 `--precapture`。
 - 预拍摄支持 Hi+／Hi／Mid／Lo 四档连拍（电子快门）：各档按自己的速度缓存（实测 1/30s 下 108／125／166／333ms），预拍时四档屏幕都不黑屏。实机版本 3.12–3.17 的过程与原理见 [预拍摄技术文档](architecture/precapture.md)「非 Hi+ 档位适配」。
 - 验证范围：电子快门 + JPEG、短时半按。RAW、长时间半按发热和复杂按键交错尚未实测。
+- 恢复自定义外观编译：外观编译器缺少的 3 个标定数据文件（`context.npz`、`inputs.npz`、`cube-dcp-base.dcp`）原样取自上游 v3.20 安装包，发布到 Release `assets-v3.17`，由 `./setup.sh` 下载校验。新增 [自定义外观使用指南](custom-looks.md)。
+- 删除 v2.x 时代的发布打包脚本；仓库卫生检查移到 `dev/offline_audit/check_publication.py`，并增加 macOS／Linux 私有路径检测。
 
 ## 3.11
 

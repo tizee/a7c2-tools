@@ -629,4 +629,4 @@ CI：`.github/workflows/desktop-preview.yml` 在原生 Windows 和 `macos-15` ru
 
 ## 源码与构建输入
 
-云形标志及 Windows ICO 位于已跟踪的 `src/desktopapp/assets`，README 图片位于 `docs/assets`，版本保持3.10。完整外观库不放Git。3.10源码构建另需单独提供的C2 `src/looks/looktool/r5fit/data/context.npz`、`inputs.npz`、`src/looks/assets/cube-dcp-base.dcp`及默认六款／配对库构建资源，按原相对路径放置；这些是构建输入，不是固件镜像或哈希白名单。v3.0.3资源包不含新版Hybrid输入，须使用匹配3.10的构建资源。
+云形标志及 Windows ICO 位于已跟踪的 `src/desktopapp/assets`，README 图片位于 `docs/assets`，版本保持3.10。完整外观库不放Git。外观编译所需的C2 `src/looks/looktool/r5fit/data/context.npz`、`inputs.npz`、`src/looks/assets/cube-dcp-base.dcp` 由 `./setup.sh` 从 Release `assets-v3.17` 下载并按固定 SHA-256 校验（原样取自上游 v3.20 安装包，见 [自定义外观使用指南](custom-looks.md)）；默认六款／配对库构建资源按原相对路径放置；这些是构建输入，不是固件镜像或哈希白名单。v3.0.3资源包不含新版Hybrid输入，须使用匹配3.10的构建资源。

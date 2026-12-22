@@ -137,7 +137,8 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | --- | --- |
 | `.venv/bin/python desktop.py` | 桌面图形界面主入口 |
 | `.venv/bin/python dev/firmware/build.py` | 本地卡刷固件构建 CLI（支持 `--precapture`、`--sound`、`--vertical`、`--whitebalance`、`--ssh`、`--zig`） |
-| `.venv/bin/python a7look_compile.py` | 离线将 DCP／CUBE 编译为 `.a7look` 与配套 `.dcp`（详见 [LUT 格式与色彩空间](docs/lut-formats.md)） |
+| `.venv/bin/python a7look_compile.py` | 离线将 DCP／CUBE 编译为 `.a7look` 与配套 `.dcp`（详见 [自定义外观使用指南](docs/custom-looks.md)） |
+| `.venv/bin/python a7look_write.py` | 旧版 USB 任务方式写入外观槽位（同 `lut.py`；日常请用桌面应用「滤镜」页） |
 | `FL23.cmd` / `lut.py` / `recovery.py` | 保留的旧版命令行工具 |
 
 ---
@@ -150,6 +151,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | [docs/architecture/hardware.md](docs/architecture/hardware.md) | Sony A7C II 硬件、AP/CP 双核地址空间、闪存分区、UIPC/ISP/BK4/OSD/USB 技术参考 |
 | [docs/architecture/precapture.md](docs/architecture/precapture.md) | 预拍摄系统设计、共享 `A7_FIXED` 布局、C11 核心与离线验证矩阵 |
 | [docs/architecture/firmware-update.md](docs/architecture/firmware-update.md) | 卡刷签名与版本门禁、签名身份、刷前配置、回滚与恢复原厂流程，以及历次踩坑记录 |
+| [docs/custom-looks.md](docs/custom-looks.md) | 自定义外观使用指南：从 LUT／DCP 生成 `.a7look`，写入相机槽位或做进固件 |
 | [docs/lut-formats.md](docs/lut-formats.md) | `.a7look` 格式、色彩空间与 LUT/DCP 转换约定 |
 | [docs/changelog.md](docs/changelog.md) | 版本变更与实机／离线验收边界记录 |
 | [docs/notices.md](docs/notices.md) | 第三方源码许可、研究致谢与完整风险声明 |

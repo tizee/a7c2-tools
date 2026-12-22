@@ -1,10 +1,12 @@
 # LUT / DCP 格式与色彩空间
 
-开发版拟合已改为平均CIEDE2000、允许非凹单调Gamma、原生参数优先及轻量残差网格。/2文件布局、菜单图标与配套DCP输出保持兼容；当前分发包和云端仍使用此前拟合器。
+拟合使用平均CIEDE2000、允许非凹单调Gamma、原生参数优先及轻量残差网格。/2文件布局、菜单图标与配套DCP输出保持兼容。
 
-[首页](../README.md) · [开发说明](development.md)
+[首页](../README.md) · [自定义外观使用指南](custom-looks.md) · [开发说明](development.md)
 
-**桌面与云端转换器现支持明确选择输入／输出曲线和色域，不再仅限 sRGB。** 网站与手机 App 共用 remote-win 的独立计算队列，桌面 EXE 可离线计算。都生成同名 A7Look 与 DCP，默认使用带菜单图标的 `a7c2-creative-look/2`。
+本页是格式参考。从 LUT／DCP 生成外观并装到相机的完整步骤，见 [自定义外观使用指南](custom-looks.md)。
+
+**转换器支持明确选择输入／输出曲线和色域，不再仅限 sRGB。** 本仓库只提供本地转换（桌面应用与 `a7look_compile.py`），需要 `./setup.sh` 下载的编译数据。输出同名 A7Look 与 DCP，默认使用带菜单图标的 `a7c2-creative-look/2`。
 
 ## 色彩空间选择
 

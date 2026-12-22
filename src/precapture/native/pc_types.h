@@ -207,19 +207,18 @@ typedef struct {
 typedef struct {
     uint32_t stage;
     uint32_t capture_type;
-    uint32_t mode_flag;
-    uint32_t field_bb4;
-    uint8_t field_9ed;
+    uint32_t cap_mode;        /* frame+0x210 = request CapMode (CP 0x0047589A <- 0x01A3AB38) */
     uint32_t field_5c10;
-    uint32_t field_6078;
     uint32_t field_617c;
-    uint32_t capture_index;   /* frame+0x66EC: -1 = buffer-only, >=0 = committed sequence index */
 } pc_frame_meta_t;
 
-/* Native value of frame+0x66EC for a buffer-only (uncommitted) precapture frame:
- * set at frame init (CP 0x00B0C782) and per type-2 frame when the global commit
- * flag is clear (0x0049AA62); a committed frame gets a sequence index (0x0049AA54). */
-#define PC_CAPTURE_INDEX_UNCOMMITTED 0xFFFFFFFFU
+/* CapModes whose kept type-2 frames route to stage-6 tables that call VDF again
+ * (classifier 0x00485F90). AP set_cap_mode 0x035463D8 sends 1 for continuous
+ * Hi+/Hi/Mid and 0x1A for Lo; CP 0x00475138 folds 0x21 into 1. */
+#define PC_CAP_MODE_CONT    1U
+#define PC_CAP_MODE_CONT_21 0x21U
+/* 0x00B19B90 returns 1 when (frame+0x617C & 7) != 0: classifier route 7, no stage-6 VDF. */
+#define PC_FRAME_617C_ROUTE7_MASK 7U
 
 _Static_assert(sizeof(pc_ctx_t) == 64U, "pc_ctx_t must remain 64 bytes");
 _Static_assert(offsetof(pc_ctx_t, pending) == 8U, "pending offset");

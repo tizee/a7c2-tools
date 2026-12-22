@@ -264,34 +264,23 @@ uint32_t pc_should_discard_raw(uint32_t queue_count, uint32_t format_id,
     return ((pool_limit - used) < threshold) ? 1U : 0U;
 }
 
-/* Stage-4 buffer-only precapture frame.
+/* Stage-4 type-2 frame whose kept copy develops at stage 6.
  *
- * Hi+ snapshot: field values upstream observed on the one route it validated
- * (continuous Hi+); kept as-is so every frame that matched on Hi+ still matches.
- *
- * Semantic marker: Sony's own test for an uncommitted precapture frame,
- * capture_type == 2 && frame+0x66EC == -1 (CP 0x00B180E4, 0x0049B558). +0x66EC is
- * -1 from frame init (0x00B0C782) until the global commit flag assigns a sequence
- * index (0x0049AA54), independent of drive speed. Timeshift frames always have
- * +0x5C10 == 0 (SelectSequence_Timeshift 0x0048335C routes +0x5C10 != 0 elsewhere). */
-static uint32_t pc_is_hiplus_snapshot(const pc_frame_meta_t *meta) {
-    return (meta->mode_flag == 1U &&
-            meta->field_bb4 == 0U &&
-            meta->field_9ed == 0U &&
-            meta->field_5c10 == 0U &&
-            meta->field_6078 == 1U &&
-            (meta->field_617c & 0xBFU) == 0U) ? 1U : 0U;
-}
-
+ * Only then is "finish VDF at stage 4, run the job at stage 6" valid: at dequeue
+ * (0x0047A5C6) the classifier 0x00485F00 routes a kept CapMode-1 type-2 frame to
+ * descriptor kind 4/6, and the stage-6 selector 0x00B13A75 picks a table that calls
+ * VDF 0x00B15EA0; a deleted frame gets a cleanup table. Every other CapMode (Lo =
+ * 0x1A) and classifier route 7 ((+0x617C & 7) != 0) never call VDF at stage 6, so
+ * they keep the native stage-4 finish + job. Timeshift frames have +0x5C10 == 0
+ * (SelectSequence_Timeshift 0x0048335C). The commit state (+0x66EC) does not
+ * matter: committed frames take the same route. */
 uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta) {
     if (meta == NULL || meta->stage != 4U || meta->capture_type != 2U) {
         return 0U;
     }
-    if (pc_is_hiplus_snapshot(meta) != 0U) {
-        return 1U;
-    }
-    return (meta->field_5c10 == 0U &&
-            meta->capture_index == PC_CAPTURE_INDEX_UNCOMMITTED) ? 1U : 0U;
+    return ((meta->cap_mode == PC_CAP_MODE_CONT || meta->cap_mode == PC_CAP_MODE_CONT_21) &&
+            meta->field_5c10 == 0U &&
+            (meta->field_617c & PC_FRAME_617C_ROUTE7_MASK) == 0U) ? 1U : 0U;
 }
 
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index) {

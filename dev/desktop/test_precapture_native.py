@@ -543,11 +543,11 @@ def _write_precache_handle(h, handle_va, frame_va, *, stage=4, tag=0x12345678):
     h.uc.mem_write(handle_va, struct.pack('<I', frame_va))
     h.uc.mem_write(handle_va + 0x20, struct.pack('<I', stage))
     h.uc.mem_write(frame_va + 0x208, struct.pack('<I', tag))
-    h.uc.mem_write(frame_va + 0x210, struct.pack('<I', 1))      # mode_flag
-    h.uc.mem_write(frame_va + 0x9ED, b'\x00')                    # field_9ed
-    h.uc.mem_write(frame_va + 0xBB4, struct.pack('<I', 0))      # field_bb4
+    h.uc.mem_write(frame_va + 0x210, struct.pack('<I', 1))      # CapMode 1 (continuous)
+    h.uc.mem_write(frame_va + 0x9ED, b'\x00')                    # Hi+ record, not read
+    h.uc.mem_write(frame_va + 0xBB4, struct.pack('<I', 0))      # Hi+ record, not read
     h.uc.mem_write(frame_va + 0x5C10, struct.pack('<I', 0))     # field_5c10
-    h.uc.mem_write(frame_va + 0x6078, struct.pack('<I', 1))     # field_6078
+    h.uc.mem_write(frame_va + 0x6078, struct.pack('<I', 1))     # Hi+ record, not read
     h.uc.mem_write(frame_va + 0x617C, struct.pack('<I', 0))     # field_617c
     h.uc.mem_write(frame_va + 0x66E8, struct.pack('<I', 2))     # capture_type = 2
 
@@ -1077,48 +1077,61 @@ def test_cp_vdf_handle_reallocation_before_cas_never_pollutes_new_frame():
     assert vdf_calls == [dev_addr] and job_calls == [handle_va]
 
 
-def _write_non_hiplus_frame(h, handle_va, frame_va, *, stage, tag, capture_index):
-    """Frame whose fields fail the Hi+ snapshot (mode/bb4/6078 differ) but carry Sony's marker."""
+def _write_route_frame(h, handle_va, frame_va, *, stage, tag, cap_mode=1, field_617c=0x08, committed=False):
+    """Hi/Mid-like frame: fields differ from the Hi+ record (bb4/9ed/6078/617C bit 3)."""
     _write_precache_handle(h, handle_va, frame_va, stage=stage, tag=tag)
-    h.uc.mem_write(frame_va + 0x210, struct.pack('<I', 2))
+    h.uc.mem_write(frame_va + 0x210, struct.pack('<I', cap_mode))
     h.uc.mem_write(frame_va + 0xBB4, struct.pack('<I', 4))
+    h.uc.mem_write(frame_va + 0x9ED, b'\x01')
     h.uc.mem_write(frame_va + 0x6078, struct.pack('<I', 0))
-    h.uc.mem_write(frame_va + 0x66EC, struct.pack('<I', capture_index & 0xFFFFFFFF))
+    h.uc.mem_write(frame_va + 0x617C, struct.pack('<I', field_617c))
+    h.uc.mem_write(frame_va + 0x66EC, struct.pack('<I', 5 if committed else 0xFFFFFFFF))
 
 
-def test_cp_semantic_buffer_frame_marker_covers_non_hiplus_speeds():
-    """E1: buffer-only type-2 frames (+0x66EC == -1) get the lamp filter and VDF early path at any speed."""
+def test_cp_native_route_gives_hi_and_mid_frames_one_finish_and_one_job():
+    """E2: CapMode-1 type-2 frames take the early path whether or not they are committed.
+
+    A committed Hi frame must not run the native finish + job at both Stage 4 and Stage 6
+    (the full-press hard hang on 3.13). Frames whose stage-6 route has no VDF stay native.
+    """
     compiled = compile_precapture()
     h, dev_addr, vdf_calls, job_calls = _setup_vdf_harness(compiled['cp'], install_stock_continuation=True)
     h.uc.mem_map(h.SCRATCH + 0x10000, 0x10000)
     frame = h.SCRATCH + 0x1000
 
-    # 1. Buffer-only frame: Stage 4 early finish once, Stage 6 publishes the job once.
-    handle = 0x01A31F4C + 40 * 68
-    _write_non_hiplus_frame(h, handle, frame, stage=4, tag=0x4040, capture_index=-1)
-    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle}) == 0
-    assert vdf_calls == [dev_addr] and job_calls == []
-    h.uc.mem_write(handle + 0x20, struct.pack('<I', 6))
-    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle}) == 0
-    assert vdf_calls == [dev_addr] and job_calls == [handle] and h.job_stages == [6]
+    def reset():
+        vdf_calls.clear()
+        job_calls.clear()
+        h.job_stages.clear()
 
-    # 2. Committed frame (+0x66EC >= 0) with the same fingerprint keeps the native path at Stage 4.
-    vdf_calls.clear()
-    job_calls.clear()
-    h.job_stages.clear()
-    handle_c = 0x01A31F4C + 41 * 68
-    _write_non_hiplus_frame(h, handle_c, frame, stage=4, tag=0x4141, capture_index=0)
-    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_c}) == 0
-    assert vdf_calls == [dev_addr] and job_calls == [handle_c] and h.job_stages == [4]
+    # 1. Buffered and committed CapMode-1 frames: one finish at Stage 4, one job at Stage 6.
+    for slot, committed in ((40, False), (41, True)):
+        reset()
+        handle = 0x01A31F4C + slot * 68
+        _write_route_frame(h, handle, frame, stage=4, tag=0x4040 + slot, committed=committed)
+        assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle}) == 0
+        assert vdf_calls == [dev_addr] and job_calls == [], f'committed={committed}'
+        h.uc.mem_write(handle + 0x20, struct.pack('<I', 6))
+        assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle}) == 0
+        assert vdf_calls == [dev_addr] and job_calls == [handle] and h.job_stages == [6], f'committed={committed}'
 
-    # 3. Lamp filter: suppress the stock early write notification only for the buffer-only frame.
+    # 2. Lo CapMode 0x1A and classifier route 7 ((617C & 7) != 0): native finish + job at Stage 4.
+    for slot, kwargs in ((42, dict(cap_mode=0x1A)), (43, dict(field_617c=0x04))):
+        reset()
+        handle = 0x01A31F4C + slot * 68
+        _write_route_frame(h, handle, frame, stage=4, tag=0x4040 + slot, **kwargs)
+        assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle}) == 0
+        assert vdf_calls == [dev_addr] and job_calls == [handle] and h.job_stages == [4], kwargs
+
+    # 3. Lamp filter follows the same route condition.
     resumed = []
     h.hooks[h.native_addrs['lamp_resume']] = lambda hh: (resumed.append(1), hh.uc.reg_write(UC_ARM_REG_PC, hh.STOP | 1))
-    for capture_index, expect_resume in ((-1, []), (0, [1])):
+    handle = 0x01A31F4C + 44 * 68
+    for kwargs, expect_resume in ((dict(committed=True), []), (dict(cap_mode=0x1A), [1])):
         resumed.clear()
-        _write_non_hiplus_frame(h, handle, frame, stage=4, tag=0x4242, capture_index=capture_index)
+        _write_route_frame(h, handle, frame, stage=4, tag=0x4242, **kwargs)
         h.run(h.veneers['precache_exposure_filter'], regs={UC_ARM_REG_R0: handle}, stop_at=h.STOP)
-        assert resumed == expect_resume, f'66EC={capture_index}: stock resume {resumed}'
+        assert resumed == expect_resume, f'{kwargs}: stock resume {resumed}'
 
 
 def test_cp_frame_null_and_alignment_guards_before_dereference():

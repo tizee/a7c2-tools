@@ -122,13 +122,9 @@ static uintptr_t load_valid_frame(uintptr_t handle) {
 static void read_frame_meta(uint32_t stage, uintptr_t frame, pc_frame_meta_t *out) {
     out->stage = stage;
     out->capture_type = rd_u32(frame + 0x66E8U);
-    out->mode_flag = rd_u32(frame + 0x210U);
-    out->field_bb4 = rd_u32(frame + 0xBB4U);
-    out->field_9ed = rd_u8(frame + 0x9EDU);
+    out->cap_mode = rd_u32(frame + 0x210U);
     out->field_5c10 = rd_u32(frame + 0x5C10U);
-    out->field_6078 = rd_u32(frame + 0x6078U);
     out->field_617c = rd_u32(frame + 0x617CU);
-    out->capture_index = rd_u32(frame + 0x66ECU);
 }
 
 /* Public C hook entry points invoked by thin cp_stubs.S adapters. */

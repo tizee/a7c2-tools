@@ -217,6 +217,7 @@ typedef struct {
  * Hi+/Hi/Mid and 0x1A for Lo; CP 0x00475138 folds 0x21 into 1. */
 #define PC_CAP_MODE_CONT    1U
 #define PC_CAP_MODE_CONT_21 0x21U
+#define PC_CAP_MODE_CONT_LO 0x1AU
 /* 0x00B19B90 returns 1 when (frame+0x617C & 7) != 0: classifier route 7, no stage-6 VDF. */
 #define PC_FRAME_617C_ROUTE7_MASK 7U
 

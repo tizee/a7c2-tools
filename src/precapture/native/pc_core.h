@@ -62,6 +62,10 @@ uint32_t pc_should_discard_raw(uint32_t queue_count, uint32_t format_id,
 /* Shared predicate for type-2 stage-4 precache frames (VDF token & lamp filter). */
 uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta);
 
+/* Capture-start CapMode for the request copy: Lo (0x1A) precapture requests use
+ * the CapMode-1 pipeline; every other request keeps its CapMode. */
+uint32_t pc_request_cap_mode(uint32_t cap_mode, uint32_t precapture_request);
+
 /* Convert native CP handle VA to 0..499 pool index without libcalls. */
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index);
 

@@ -397,6 +397,14 @@ uint32_t pc_cp_lamp_suppress_impl(uintptr_t handle) {
     return pc_is_precache_frame(&meta);
 }
 
+/* Capture start 0x0047511C, r0 = capture context (CP 0x00B0E1A4). Returns the
+ * request CapMode the stock code was about to load from ctx+0x158. */
+uint32_t pc_cp_capmode_fold_impl(uintptr_t ctx) {
+    uint32_t cap_mode = pc_request_cap_mode(rd_u32(ctx + 0x158U), rd_u8(ctx + 0xD8FU));
+    wr_u32(ctx + 0x158U, cap_mode);
+    return cap_mode;
+}
+
 void pc_cp_pair_mark_impl(uint32_t owner, uint32_t slot) {
     pc_pair_mark(&pc_arena()->pair, owner, slot, rd_u8(CP_G_VA + 0xF1U));
 }

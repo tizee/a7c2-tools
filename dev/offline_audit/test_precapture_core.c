@@ -185,6 +185,15 @@ static void test_raw_pressure_and_frame_meta(void) {
     r.stage = 4U;
     r.capture_type = 1U;
     assert(pc_is_precache_frame(&r) == 0U);
+
+    /* Lo fold: request CapMode 0x1A becomes 1 only for a precapture request
+     * (ctx+0xD8F != 0, the flag 0x004758AE uses to mark type-2 frames). */
+    assert(pc_request_cap_mode(PC_CAP_MODE_CONT_LO, 1U) == PC_CAP_MODE_CONT);
+    assert(pc_request_cap_mode(PC_CAP_MODE_CONT_LO, 0U) == PC_CAP_MODE_CONT_LO);
+    assert(pc_request_cap_mode(PC_CAP_MODE_CONT, 1U) == PC_CAP_MODE_CONT);
+    assert(pc_request_cap_mode(0x17U, 1U) == 0x17U);
+    assert(pc_request_cap_mode(PC_CAP_MODE_CONT_21, 1U) == PC_CAP_MODE_CONT_21);
+    assert(pc_request_cap_mode(PC_CAP_MODE_CONT_21, 0U) == PC_CAP_MODE_CONT_21);
 }
 
 static void test_tokens_pairs_and_fastoff(void) {

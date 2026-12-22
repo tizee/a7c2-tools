@@ -1171,3 +1171,35 @@ def test_cp_frame_null_and_alignment_guards_before_dereference():
     finally:
         h.uc.hook_del(hk_low)
         h.uc.hook_del(hk_scr)
+
+
+def test_cp_capmode_fold_routes_lo_precapture_through_capmode_1():
+    """Lo (CapMode 0x1A) precapture requests reuse the CapMode-1 pipeline.
+
+    Hook 0x0047511C replaces `ldr.w r0, [r6, #0x158]` next to Sony's own capture-start
+    folds (0x21 -> 1, 2 -> 0x17). It must hand the folded CapMode back in r0, store it
+    in the request copy, and leave every other request untouched.
+    """
+    compiled = compile_precapture()
+    h = CPHarness(compiled['cp'])
+    resume = 0x00475120
+    h.uc.mem_map(_align_down(resume), 0x1000)
+    ctx = h.SCRATCH + 0x2000
+    cases = (
+        (0x1A, 1, 0x01),   # Lo + precapture -> CapMode 1
+        (0x1A, 0, 0x1A),   # Lo without precapture -> native
+        (0x01, 1, 0x01),   # Hi+/Hi/Mid
+        (0x21, 1, 0x21),   # Sony folds 0x21 itself right after the hook
+        (0x17, 1, 0x17),
+    )
+    for cap_mode, d8f, expect in cases:
+        h.uc.mem_write(ctx + 0x158, struct.pack('<I', cap_mode))
+        h.uc.mem_write(ctx + 0xD8F, bytes([d8f]))
+        regs = {UC_ARM_REG_R6: ctx, UC_ARM_REG_R1: 0x1111, UC_ARM_REG_R2: 0x2222, UC_ARM_REG_R3: 0x3333}
+        sp0 = h.STACK + 0xE000
+        r0 = h.run(h.veneers['cp_capmode_fold'], regs=regs, stop_at=resume)
+        stored = struct.unpack('<I', bytes(h.uc.mem_read(ctx + 0x158, 4)))[0]
+        assert (r0, stored) == (expect, expect), f'CapMode {cap_mode:#x}, D8F={d8f}'
+        assert h.uc.reg_read(UC_ARM_REG_SP) == sp0
+        assert [h.uc.reg_read(r) for r in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R6)] == \
+            [0x1111, 0x2222, 0x3333, ctx]

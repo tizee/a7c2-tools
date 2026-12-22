@@ -271,6 +271,19 @@ precache_exposure_filter:
     bx lr
 .size precache_exposure_filter, .-precache_exposure_filter
 
+/* Hook 0x0047511C -> cp_capmode_fold (replaces `ldr.w r0, [r6, #0x158]`, r6 = capture ctx) */
+.global cp_capmode_fold
+.type cp_capmode_fold, %function
+.thumb_func
+cp_capmode_fold:
+    push {r0-r3, r12, lr}
+    mov r0, r6
+    bl pc_cp_capmode_fold_impl
+    str r0, [sp]
+    pop {r0-r3, r12, lr}
+    JUMP_THUMB 0x00475121
+.size cp_capmode_fold, .-cp_capmode_fold
+
 /* Hook 0x00458AC4 -> pair_mark (r4=owner, r1=slot; tail-calls native_emit) */
 .global pair_mark
 .type pair_mark, %function

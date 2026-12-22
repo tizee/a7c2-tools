@@ -63,6 +63,7 @@ CP_BRANCH_HOOKS = (
     (0x0A09F46, bytes.fromhex('68f5d9b1'), 'b.w', 'raw_pressure_owner', 0),
     (0x0A0DEA0, bytes.fromhex('d0b502af'), 'b.w', 'cp_capture_done_token', 0),
     (0x0A0F422, bytes.fromhex('f0b503af'), 'b.w', 'precache_exposure_filter', 0),
+    (0x036D11C, bytes.fromhex('d6f85801'), 'b.w', 'cp_capmode_fold', 0),
 )
 
 # Exact CP 32-bit Thumb function-pointer table entries (jump directly into A7_FIXED, no veneer).

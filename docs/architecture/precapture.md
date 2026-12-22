@@ -18,7 +18,7 @@
 
 | 层次 | 官方 2.01 固件内置能力（SSOT） | 原厂锁定方式 | 本仓库解锁手段 |
 | --- | --- | --- | --- |
-| **AP 菜单与模型（`appFw.so`）** | 原生「预拍摄设置」菜单项（主开关开/关、20 档 `5ms–1000ms` 时间表、AP 设置 `0x5CA` 保存的 3 值触发模式 `0/1/2`）。实机（2026-12-21）：菜单位于「拍摄 → 拍摄模式」，**只显示主开关**，时间和触发项不显示，用户只能使用半按触发；仅在连拍（任一档）且电子快门时可以开启；3.14 实测 Hi+、Hi、Mid 正常，Lo 待适配 | 3 处可用性门控（`0x01BCFC34` / `6C` / `A4`）与 4 处 `.data` 菜单可见性标志（`0x059D4146`、`0x05A40EF2`、`0x05A40FAA`、`0x05A7895C` 为 `0x00`） | 门控改写为 `mov w20, wzr`、4 处可见性标志改为 `0x01`，直接呈现原厂菜单，不自绘 UI |
+| **AP 菜单与模型（`appFw.so`）** | 原生「预拍摄设置」菜单项（主开关开/关、20 档 `5ms–1000ms` 时间表、AP 设置 `0x5CA` 保存的 3 值触发模式 `0/1/2`）。实机（2026-12-21）：菜单位于「拍摄 → 拍摄模式」，**只显示主开关**，时间和触发项不显示，用户只能使用半按触发；仅在连拍（任一档）且电子快门时可以开启；3.14 实测 Hi+、Hi、Mid 正常；Lo 已离线适配（CapMode 折叠），待实机验证 | 3 处可用性门控（`0x01BCFC34` / `6C` / `A4`）与 4 处 `.data` 菜单可见性标志（`0x059D4146`、`0x05A40EF2`、`0x05A40FAA`、`0x05A7895C` 为 `0x00`） | 门控改写为 `mov w20, wzr`、4 处可见性标志改为 `0x01`，直接呈现原厂菜单，不自绘 UI |
 | **AP → CP IPC 入口（`appFw.so`）** | 原生设置同步（`0x4172`，RPC `0x12b` `0x034D00B0`）与开关控制（`0x4173`，RPC `0x12c` `0x034D00F0`）调用点 | `0x0352D564` / `0x0352D56C` 被替换为 `str wzr, [x1]; ret` 空桩 | 在 `PT_LOAD #0` 尾隙（`0x051A6D00+`）植入 `bridge_setting` / `bridge_shooting`：`bridge_setting` 统一将菜单值 `0` 归一为 `1`（避免直接 RPC `0x12b` 残留 `staged_trigger=0x40`），`bridge_shooting` 开启时同步归一化菜单并透传 `1`/`2`，关闭与模式退出不依赖 `0x5CA` |
 | **CP 触发与队列引擎（`cpapp-b.bin`）** | CAPCON（`0x004B51D0..0x004B5340`）静态反汇编确证 `G+0xF1` 启用位 `0x01` 与三个互斥触发分支 `0x40`（独立多键位集合判断）、`0x10`、`0x20`（注：`0/1/2` 对应 Both / Half-press / AF-ON 的标签由上游 v0.2.0/v0.3.0 与原厂菜单顺序推断）；`0x00B15D99`（`timeshift_queue`）与 `capture_type == 2` 预缓存管线已存在 | IPC 函数指针表项（`0x010FC670` / `0x010FC684`）未接入，缺少 CAPCON 忙态重试、VDF/prequeue 分流与接收器配对收尾 | 挂载表项与低址跳板到共享 `A7_FIXED` 代码区，补齐 IPC/CAPCON 事务状态机、prequeue 分流与 5 态 VDF 生命周期 |
 | **CP 预缓存静音守卫（`cpapp-b.bin`）** | 快门音分发入口 `0x0049B54E..0x0049B562`（20 B）已内置 `[frame+0x66E8]==2 && [frame+0x66EC]==-1 -> beq 0x0049B60E` 跳过发声分支 | 未锁死，但需防第三方补丁误破坏 | `firmwarefeatures.compose()` 构建期强制校验该 20 字节原样保留，允许预拍摄与电子/机械快门声音共存 |
@@ -46,7 +46,7 @@
 CP 虚拟地址空间 (cpapp-b.bin, VA = file_offset + 0x00108000)
 ├── 0x00128000..0x00C2FFB0   原生 .text + 保留尾隙 (RETAINED_TEXT_LEN = 0xB07FB0)
 │   ├── 0x00C2F590..0x00C2F5D8   fixed_looks 9×8B 低址跳板
-│   ├── 0x00C2FD00..0x00C2FD90   precapture 18×8B 低址跳板 (槽位上限 0xC2FD00..0xC2FEE0 = 480B)
+│   ├── 0x00C2FD00..0x00C2FD98   precapture 19×8B 低址跳板 (槽位上限 0xC2FD00..0xC2FEE0 = 480B)
 │   ├── 0x00C2FEF0..0x00C2FEF8   fixed_looks PROFILE_CHANGE_VENEER
 │   └── 0x00C2FF10..0x00C2FF18   fixed_looks CHECKER
 ├── 0x01208B80..0x01209B44   原属 FL2/FL3 曲线、NATIVE_TABLE、ROOT_VA（预拍摄零触碰）
@@ -68,7 +68,7 @@ AP 虚拟地址空间 (lib/appFw.so, PT_LOAD #0 file_offset == VA)
 
 ### 为什么需要低址跳板（Veneer）与类型化函数指针
 
-1. **原厂代码 → `A7_FIXED`（18 个分支 hook）**：ARM Thumb-2 `b.w` / `bl` 立即跳转范围仅 `±16 MiB`，而 `0x0045xxxx..0x00B1xxxx` 到 `0x02701000` 跨越约 22–35 MiB。因此每个 hook 跳到 `0x00C2FD00+` 的 8 字节跳板 `ldr.w pc, [pc, #0]; .word target|1`，**不破坏 `lr`、`r0..r12` 或状态标志**。
+1. **原厂代码 → `A7_FIXED`（19 个分支 hook）**：ARM Thumb-2 `b.w` / `bl` 立即跳转范围仅 `±16 MiB`，而 `0x0045xxxx..0x00B1xxxx` 到 `0x02701000` 跨越约 22–35 MiB。因此每个 hook 跳到 `0x00C2FD00+` 的 8 字节跳板 `ldr.w pc, [pc, #0]; .word target|1`，**不破坏 `lr`、`r0..r12` 或状态标志**。
 2. **函数指针表 → `A7_FIXED`（3 处表项）**：`0x00E77B5C`、`0x010FC670`、`0x010FC684` 是完整 32 位指针，直接写入 `symbol_va | 1`，零跳板开销。
 3. **`A7_FIXED` → 原厂 CP 函数**：`cp_hooks.c` 通过类型化函数指针（最低位为 1 的 Thumb VA）调用原生函数，编译器直接生成 `movw/movt + blx`，彻底消除 `ld.lld` 跨 16 MiB `R_ARM_CALL` 非 `STT_FUNC` 互操作告警。
 4. **WBI 处理**：全部 AP 修改仅写入 `nflasha15` 内的 `appFw.so`，由 `firmwarewbi.py` 将 `nflasha5` 第 3 字节从 `WBI2` 改为 `WBI3` 令旧休眠快照失效，不再维护任何 `nflasha5` 副本补丁。
@@ -117,6 +117,7 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
   1. **防 ABA 带纪元空槽（`EMPTY@epoch`）**：每次 `cp_pool_allocate_clear` 在池锁内递增 `token_alloc_seq` 并写入 `(low32=0, high32=epoch)`；阶段 4/6 在读取 `handle->stage/frame` 前先快照 `snap_packed`，所有从空槽获取所有权的 CAS 都要求 `current == snap_packed`，从而在重分配发生于 CAS 前一刻时原子失败并直接跳过（`PC_VDF_ACT_SKIP`），杜绝旧帧污染新槽。
   2. **统一所有权与上游回退语义保真**：`cp_hooks.c` 仅读取一次 `stage` 与 4 字节对齐非空 `frame` 快照，不再重复读 `handle`；阶段 4 满足提前条件时经 `pc_vdf_step_stage4()` 原子执行 `EMPTY@epoch -> RESERVED`（仅阶段 6 发布 job）；若阶段 4 不满足提前条件（如 VDF gate 关闭）则仅做只读所有权与纪元校验，保持 `EMPTY@epoch` 不变并走原生完成，保留上游「阶段 4 与阶段 6 各自走一次原生完成」的语义；阶段 6 经 `pc_vdf_step_stage6()` 对 `READY -> CONSUMED`（跳过 VDF 发 job）、`RESERVED -> HANDOFF`（委托阶段 4 补发 job）、`EMPTY@epoch -> CONSUMED`（阻止迟到阶段 4 重复 VDF）；普通非预拍帧（`capture_type != 2`）不触碰令牌槽，保持原生行为。**有意差异说明**：若阶段 6 在被打断的阶段 4 回退事件执行前已抢先取得 `CONSUMED` 并完成原生 `finish + job`，随后恢复的阶段 4 回退回调会被有意丢弃（`finish=1, job=1, job@stage=[6]`），避免在阶段 6 已发布 job 之后再补跑一次 `finish`（上游在同样并发时序下会执行两次）。
 - **`precache_exposure_filter`（`0x00B17422`）**：复用同一纯函数 `pc_is_precache_frame()` 抑制预缓存帧触发存取红灯。阶段 4 提前完成（`cp_capture_done_token`）也用这个函数判断。判断条件见下文「非 Hi+ 档位适配（E2）」。
+- **`cp_capmode_fold`（`0x0047511C`）**：在拍摄开始处、紧挨原厂自己的 CapMode 折叠（`0x21 → 1`、`2 → 0x17`），把预拍请求（`ctx+0xD8F != 0`）的 Lo CapMode `0x1A` 改为 `1`，只改请求副本 `ctx+0x158`。详见下文「非 Hi+ 档位适配」。
 - **`raw_pressure_owner`（`0x00B11F46`）**：在 `native_cp_prune` 之后检查 RAW 池压力，防止未压缩 RAW 长时间半按把缓冲打爆。
 - **`pair_mark` / `pair_stop_*` / `pair_fallback`（`0x00458AC4/E7C/EE2`, `0x00AE23DA`）**：用 64 位原子 CAS 维护 `(owner, bitmap[0..12])` 接收器配对状态，修复四核 SMP 并发竞争与松键后残余接收器泄漏。
 
@@ -210,11 +211,11 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
   - Hi 与 Mid 都保存 5 张：Hi 5 张跨度 499ms（窗口内最多 5 帧）；Mid 5 张跨度 664ms（窗口内最多 4 帧，另 1 帧拍于全按之后）。张数相同是巧合。
   - Sony `SequenceNumber`：Hi 保存的是第 10–14 张，Mid 是第 11–15 张，说明半按期间已拍了前面的帧，保存的是按时间窗口保留的尾部。这是保存照片包含全按前画面的直接证据；全按时刻没有记录，所以不能精确划分全按前后各几张。
   - Hi、Mid 半按时屏幕随每次拍摄黑屏闪烁，Hi+ 没有。原因是原厂显示设计：Hi+ 连拍时显示已拍画面而不是实时画面（ILCE-7CM2 帮助指南 Cont. Shooting：“The subject is not displayed in real-time on the monitor or viewfinder when shooting in [Continuous Shooting: Hi+] mode.”），Hi/Mid/Lo 显示实时画面，每次拍摄打断一次。
-- **未验证（实机）**：Lo 的适配（3.14 下 Lo 仍走原生路径）；用计时方法精确确认全按前后的帧数、两种松键顺序、长时间半按发热/功耗、AF-ON 键是否触发（菜单不可设置）、门关闭场景成片、切到视频或 S&Q 的自动关闭、断电重启后的开关状态、RAW / RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及半按静音和全按时电子快门自定义声音的实机听感与并发流畅度。
+- **未验证（实机）**：Lo 的 CapMode 折叠（3.15 待测）；用计时方法精确确认全按前后的帧数、两种松键顺序、长时间半按发热/功耗、AF-ON 键是否触发（菜单不可设置）、门关闭场景成片、切到视频或 S&Q 的自动关闭、断电重启后的开关状态、RAW / RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及半按静音和全按时电子快门自定义声音的实机听感与并发流畅度。
 
-### 非 Hi+ 档位适配（E2：Hi/Mid 已实机验证，Lo 待适配）
+### 非 Hi+ 档位适配（E2：Hi/Mid 已实机验证；Lo 折叠待实机验证）
 
-**问题**：21 处 CP 补丁点里，只有 2 处依赖帧字段判断：红灯过滤 `precache_exposure_filter`（`0x00B17422`）和阶段 4 提前完成 `cp_capture_done_token`（`0x00B15EA0`）。两处都调用 `pc_is_precache_frame()`。移植时这个判断照搬了上游在 Hi+ 下记录的帧字段快照（`+0x210`、`+0xBB4`、`+0x9ED`、`+0x5C10`、`+0x6078`、`+0x617C`）。不命中的帧走原生路径：原生 VDF 在阶段 4 执行 finish + job，CapMode 1 下保留帧在阶段 6 又执行一次。
+**问题**：E2 之前的 21 处 CP 补丁点里，只有 2 处依赖帧字段判断：红灯过滤 `precache_exposure_filter`（`0x00B17422`）和阶段 4 提前完成 `cp_capture_done_token`（`0x00B15EA0`）。两处都调用 `pc_is_precache_frame()`。移植时这个判断照搬了上游在 Hi+ 下记录的帧字段快照（`+0x210`、`+0xBB4`、`+0x9ED`、`+0x5C10`、`+0x6078`、`+0x617C`）。不命中的帧走原生路径：原生 VDF 在阶段 4 执行 finish + job，CapMode 1 下保留帧在阶段 6 又执行一次。
 
 **原生管线**（静态分析）：
 
@@ -231,7 +232,15 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 
 - 上游快照的每一项都蕴含其中一项（`+0x210 == 1`、`+0x5C10 == 0`、`(+0x617C & 0xBF) == 0`），所以 Hi+ 下原来命中的帧全部仍然命中。快照字段与 `+0x66EC` 不再读取。
 - `SelectSequence_Timeshift`（`0x0048335C`）把 `+0x5C10 != 0` 的帧分到其他序列，所以预拍帧的 `+0x5C10` 总是 0。
-- Lo（CapMode 0x1A）在 E2 下保持原生路径，即 E1 之前的半按卡死状态。计划方案：预拍开启时让 AP 对 Lo 也发送 CapMode 1（速度码仍为 2），使四档共用同一条管线。动手前需静态确认 CP 在 CapMode 1 下支持速度码 2。
+- Lo（CapMode 0x1A）在 E2 下仍走原生路径（E1 之前的半按卡死状态），由下面的 Lo 折叠解决。
+
+**Lo 折叠（方案 b，待实机验证）**：新钩子 `cp_capmode_fold` 替换拍摄开始处的 `ldr.w r0, [r6, #0x158]`（`0x0047511C`），在预拍请求（`ctx+0xD8F != 0`）时把请求副本的 CapMode `0x1A` 改为 `1`，其他请求不变（`pc_request_cap_mode()`）。依据：
+
+- 原厂把 0x1A 当作 CapMode 1 的变体：CP 按 CapMode 分支的 `0x00474130`、`0x0047476C`、帧数函数 `0x00476E1E` 中，1 与 0x1A 跳到同一分支；可用性检查 `0x004FEA38` 在 `0x00876ED8() == 0` 时直接把 0x1A 改成 1。
+- 原厂已在同一位置按拍摄折叠 CapMode（`0x004750E8..0x00475146`：`0x21 → 1`、`2 → 0x17`），且只改请求副本，CAM（`0x0165A720+0x138`）保留原值。Lo 折叠沿用同一机制，不引入新状态；随每次拍摄求值，所以开关预拍不需要 AP 重发 CapMode。
+- 判断预拍请求用 `ctx+0xD8F`：帧初始化 `0x004758AE` 正是据此把帧标成 type 2。折叠发生在 VDF 状态计算（`0x00475174 → 0x00B0D976`）和帧初始化复制 `0x01A3AB38` 之前，所以阶段 4/6 路线、VDF 状态（3）和帧级 CapMode 分支都按 CapMode 1 走。钩子与原厂折叠同受 `0x00B08868()`（`0x01B1DEA5`）门控，门控置位时两者都跳过。
+- 速度码仍由 `msg[9]` 单独传送，Lo 应保持约 3 fps。原厂从不发送“CapMode 1 + 速度码 2”，静态分析没有找到速度码的消费者，这是剩余风险，只能实机确认（Lo 的 EXIF 间隔应约 333ms）。
+- 离线：C 单测覆盖 `pc_request_cap_mode()` 各分支；Unicorn 覆盖钩子桩在 0x1A + 预拍时写回 1、非预拍保持 0x1A、其他 CapMode 不变，并保持 r1–r3、r6 与栈平衡；官方 2.01 组合测试通过预像校验与 `Composition` 零冲突。
 
 **证据边界**：离线检查覆盖路线条件各分支（C 单测）与 CapMode 1 下未提交和已提交帧都只 finish 一次、阶段 6 只发一次 job、CapMode 0x1A 与路线 7 走原生、红灯过滤同条件（Unicorn）。实机（3.14）：Hi+、Hi、Mid 在电子快门 + JPEG 短按测试中正常。RAW、长时间半按发热和复杂按键交错仍未测。
 
@@ -243,7 +252,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | --- | --- | --- |
 | 实机结论只适用于上游的“研究组合”；“官方 2.01 输入路线”未在机身安装测试 | 未测 | 本 fork 基于官方 2.01 输入，上游的实机结论不能直接套用。本 fork 自己的实机结果见上文 |
 | 电子快门 + Hi+ + 仅 JPEG / 仅未压缩 RAW：取消、保存、再次取消、红灯、回放 | 通过 | Hi+ 仅 JPEG 的取消和保存正常（计时确认未做）；RAW 未测 |
-| **其他连拍档** | 未验证 | 3.14（E2）：Hi、Mid 正常（电子快门 + JPEG）。Lo 待适配（3.12 半按卡死；3.13 半按后卡住）。见上节 |
+| **其他连拍档** | 未验证 | 3.14（E2）：Hi、Mid 正常（电子快门 + JPEG）。Lo 已离线适配（CapMode 折叠），待实机验证（3.12 半按卡死；3.13 半按后卡住）。见上节 |
 | 机械快门 | 未验证 | 原厂菜单不允许在机械快门下开启，改回机械快门会自动关闭 |
 | RAW+JPEG、压缩／无损压缩 RAW | 未验证 | 未测 |
 | 不同镜头／存储卡 | 未验证 | 未测 |

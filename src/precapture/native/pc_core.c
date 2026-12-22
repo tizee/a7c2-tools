@@ -286,8 +286,9 @@ uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta) {
 /* Sony folds CapModes per capture at capture start (0x004750E8: 0x21 -> 1,
  * 2 -> 0x17) and only in the request copy. Lo's 0x1A is a CapMode-1 variant whose
  * stage-6 route never calls VDF, so a precapture request (the same ctx+0xD8F flag
- * that makes frame setup 0x004758AE mark frames type 2) is folded to 1. The drive
- * speed still travels separately, so Lo keeps its own frame rate. */
+ * that makes frame setup 0x004758AE mark frames type 2) is folded to 1. CapMode 1
+ * has no Lo pacing: on hardware the folded Lo runs at the Hi+ pace (EXIF 108 ms at
+ * 1/30 s, same as Hi+). Stock firmware has no Lo-rate precapture pipeline. */
 uint32_t pc_request_cap_mode(uint32_t cap_mode, uint32_t precapture_request) {
     return (cap_mode == PC_CAP_MODE_CONT_LO && precapture_request != 0U) ? PC_CAP_MODE_CONT : cap_mode;
 }

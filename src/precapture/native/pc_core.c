@@ -264,18 +264,34 @@ uint32_t pc_should_discard_raw(uint32_t queue_count, uint32_t format_id,
     return ((pool_limit - used) < threshold) ? 1U : 0U;
 }
 
-uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta) {
-    if (meta == NULL) {
-        return 0U;
-    }
-    return (meta->stage == 4U &&
-            meta->capture_type == 2U &&
-            meta->mode_flag == 1U &&
+/* Stage-4 buffer-only precapture frame.
+ *
+ * Hi+ snapshot: field values upstream observed on the one route it validated
+ * (continuous Hi+); kept as-is so every frame that matched on Hi+ still matches.
+ *
+ * Semantic marker: Sony's own test for an uncommitted precapture frame,
+ * capture_type == 2 && frame+0x66EC == -1 (CP 0x00B180E4, 0x0049B558). +0x66EC is
+ * -1 from frame init (0x00B0C782) until the global commit flag assigns a sequence
+ * index (0x0049AA54), independent of drive speed. Timeshift frames always have
+ * +0x5C10 == 0 (SelectSequence_Timeshift 0x0048335C routes +0x5C10 != 0 elsewhere). */
+static uint32_t pc_is_hiplus_snapshot(const pc_frame_meta_t *meta) {
+    return (meta->mode_flag == 1U &&
             meta->field_bb4 == 0U &&
             meta->field_9ed == 0U &&
             meta->field_5c10 == 0U &&
             meta->field_6078 == 1U &&
             (meta->field_617c & 0xBFU) == 0U) ? 1U : 0U;
+}
+
+uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta) {
+    if (meta == NULL || meta->stage != 4U || meta->capture_type != 2U) {
+        return 0U;
+    }
+    if (pc_is_hiplus_snapshot(meta) != 0U) {
+        return 1U;
+    }
+    return (meta->field_5c10 == 0U &&
+            meta->capture_index == PC_CAPTURE_INDEX_UNCOMMITTED) ? 1U : 0U;
 }
 
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index) {

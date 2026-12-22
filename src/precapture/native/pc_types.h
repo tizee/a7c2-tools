@@ -213,7 +213,13 @@ typedef struct {
     uint32_t field_5c10;
     uint32_t field_6078;
     uint32_t field_617c;
+    uint32_t capture_index;   /* frame+0x66EC: -1 = buffer-only, >=0 = committed sequence index */
 } pc_frame_meta_t;
+
+/* Native value of frame+0x66EC for a buffer-only (uncommitted) precapture frame:
+ * set at frame init (CP 0x00B0C782) and per type-2 frame when the global commit
+ * flag is clear (0x0049AA62); a committed frame gets a sequence index (0x0049AA54). */
+#define PC_CAPTURE_INDEX_UNCOMMITTED 0xFFFFFFFFU
 
 _Static_assert(sizeof(pc_ctx_t) == 64U, "pc_ctx_t must remain 64 bytes");
 _Static_assert(offsetof(pc_ctx_t, pending) == 8U, "pending offset");

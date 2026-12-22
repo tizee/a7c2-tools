@@ -154,7 +154,7 @@ static void test_raw_pressure_and_frame_meta(void) {
     assert(pc_should_discard_raw(2U, PC_RAW_FMT_UNCOMP, 13U, 0U, 20U) == 1U);
     assert(pc_should_discard_raw(2U, PC_RAW_FMT_UNCOMP, 25U, 0U, 20U) == 1U);
 
-    pc_frame_meta_t m = {4U, 2U, 1U, 0U, 0U, 0U, 1U, 0x40U};
+    pc_frame_meta_t m = {4U, 2U, 1U, 0U, 0U, 0U, 1U, 0x40U, 0U};
     assert(pc_is_precache_frame(&m) == 1U);
     assert(pc_is_precache_frame(NULL) == 0U);
     m.field_617c = 0x01U;
@@ -162,6 +162,34 @@ static void test_raw_pressure_and_frame_meta(void) {
     m.field_617c = 0U;
     m.capture_type = 1U;
     assert(pc_is_precache_frame(&m) == 0U);
+
+    /* Speed-agnostic semantic marker (Sony's own check, e.g. CP 0x00B180E4):
+     * stage 4, capture_type 2, +0x5C10 == 0 and +0x66EC == -1 (buffer-only frame).
+     * Frames from non-Hi+ speeds fail the Hi+ snapshot but must still match. */
+    pc_frame_meta_t s = {
+        .stage = 4U, .capture_type = 2U, .mode_flag = 2U, .field_bb4 = 4U,
+        .field_9ed = 1U, .field_5c10 = 0U, .field_6078 = 0U, .field_617c = 0x01U,
+        .capture_index = PC_CAPTURE_INDEX_UNCOMMITTED
+    };
+    assert(pc_is_precache_frame(&s) == 1U);
+    s.capture_index = 5U;              /* committed frame: not a buffer-only frame */
+    assert(pc_is_precache_frame(&s) == 0U);
+    s.capture_index = PC_CAPTURE_INDEX_UNCOMMITTED;
+    s.stage = 6U;
+    assert(pc_is_precache_frame(&s) == 0U);
+    s.stage = 4U;
+    s.capture_type = 1U;
+    assert(pc_is_precache_frame(&s) == 0U);
+    s.capture_type = 2U;
+    s.field_5c10 = 8U;
+    assert(pc_is_precache_frame(&s) == 0U);
+    /* The Hi+ snapshot still matches whatever +0x66EC holds (no Hi+ behaviour change). */
+    pc_frame_meta_t h = {
+        .stage = 4U, .capture_type = 2U, .mode_flag = 1U, .field_bb4 = 0U,
+        .field_9ed = 0U, .field_5c10 = 0U, .field_6078 = 1U, .field_617c = 0x40U,
+        .capture_index = 7U
+    };
+    assert(pc_is_precache_frame(&h) == 1U);
 }
 
 static void test_tokens_pairs_and_fastoff(void) {

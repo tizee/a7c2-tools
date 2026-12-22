@@ -116,7 +116,7 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
 - **`cp_capture_done_token`（`0x00B15EA0`）+ `cp_pool_allocate_clear`（`0x00B0989C`）**：官方 2.01 逆向核对显示 `0x00B09858` 在池互斥锁内弹出空闲句柄（`0x00B0989C` 钩子位于解锁 `0x005F267C` 之前），`0x00B15EA0` 由多处 `tbb` 状态分发器（`0x00481D00..0x00485CF4` 等）尾调并经 `0x0050FF12` 向队列 `0x01A32AE0` 异步投递闭包。由于不能仅靠静态反汇编假设所有调用者严格单线程串行，本实现将全部 VDF 所有权决策收口至 `pc_core.c`（`pc_token_load`、`pc_vdf_step_stage4`、`pc_vdf_step_stage6`、`pc_token_commit`、`pc_token_clear`）：
   1. **防 ABA 带纪元空槽（`EMPTY@epoch`）**：每次 `cp_pool_allocate_clear` 在池锁内递增 `token_alloc_seq` 并写入 `(low32=0, high32=epoch)`；阶段 4/6 在读取 `handle->stage/frame` 前先快照 `snap_packed`，所有从空槽获取所有权的 CAS 都要求 `current == snap_packed`，从而在重分配发生于 CAS 前一刻时原子失败并直接跳过（`PC_VDF_ACT_SKIP`），杜绝旧帧污染新槽。
   2. **统一所有权与上游回退语义保真**：`cp_hooks.c` 仅读取一次 `stage` 与 4 字节对齐非空 `frame` 快照，不再重复读 `handle`；阶段 4 满足提前条件时经 `pc_vdf_step_stage4()` 原子执行 `EMPTY@epoch -> RESERVED`（仅阶段 6 发布 job）；若阶段 4 不满足提前条件（如 VDF gate 关闭）则仅做只读所有权与纪元校验，保持 `EMPTY@epoch` 不变并走原生完成，保留上游「阶段 4 与阶段 6 各自走一次原生完成」的语义；阶段 6 经 `pc_vdf_step_stage6()` 对 `READY -> CONSUMED`（跳过 VDF 发 job）、`RESERVED -> HANDOFF`（委托阶段 4 补发 job）、`EMPTY@epoch -> CONSUMED`（阻止迟到阶段 4 重复 VDF）；普通非预拍帧（`capture_type != 2`）不触碰令牌槽，保持原生行为。**有意差异说明**：若阶段 6 在被打断的阶段 4 回退事件执行前已抢先取得 `CONSUMED` 并完成原生 `finish + job`，随后恢复的阶段 4 回退回调会被有意丢弃（`finish=1, job=1, job@stage=[6]`），避免在阶段 6 已发布 job 之后再补跑一次 `finish`（上游在同样并发时序下会执行两次）。
-- **`precache_exposure_filter`（`0x00B17422`）**：复用同一纯函数 `pc_is_precache_frame()` 抑制预缓存帧触发存取红灯。
+- **`precache_exposure_filter`（`0x00B17422`）**：复用同一纯函数 `pc_is_precache_frame()` 抑制预缓存帧触发存取红灯。阶段 4 提前完成（`cp_capture_done_token`）也用这个函数判断。判断条件见下文「非 Hi+ 档位适配（E1）」。
 - **`raw_pressure_owner`（`0x00B11F46`）**：在 `native_cp_prune` 之后检查 RAW 池压力，防止未压缩 RAW 长时间半按把缓冲打爆。
 - **`pair_mark` / `pair_stop_*` / `pair_fallback`（`0x00458AC4/E7C/EE2`, `0x00AE23DA`）**：用 64 位原子 CAS 维护 `(owner, bitmap[0..12])` 接收器配对状态，修复四核 SMP 并发竞争与松键后残余接收器泄漏。
 
@@ -191,7 +191,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 ### 已完成离线证据 vs 未完成实机验收
 
 - **已验证（离线）**：
-  - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（31/31）、96.94% 行覆盖（443/457），包含 `PC_PENDING_CLAIMING` 生产者 CAS 互斥、不可变 `pc_reply_t` 单点释放快照与带分配纪元防 ABA 的统一 VDF 所有权核心。
+  - `pc_core.c` 在 `-std=c11 -Wall -Wextra -Werror -Wconversion -Wshadow -fsanitize=address,undefined` 下 100% 函数覆盖（32/32）、97.00% 行覆盖（452/466），包含 `PC_PENDING_CLAIMING` 生产者 CAS 互斥、不可变 `pc_reply_t` 单点释放快照与带分配纪元防 ABA 的统一 VDF 所有权核心。
   - `Precapture.tla`（11,273 生成状态、2,940 独立状态、深度 23）与 `PrecaptureVdf.tla`（34,651 生成状态、10,602 独立状态、深度 47，无合成回退守卫，覆盖 `FallbackPreservesStage6`、`Stage6EmptyEntersNative`、`EarlyJobOnlyAtStage6`、`EarlyAtMostOneFinish`、`NoStaleClaim`）在 `warpspec` 与 `TLC` 双引擎下 0 反例通过，并通过阶段 6 跳过空槽、回退写 `CONSUMED`、无纪元空槽 ABA、缺失 owner 守卫、旧 generation 事件及回包串号/重复释放等突变测试。
   - Unicorn 对实际编译产物、官方 2.01 `0x00B15EA4..0x00B15EB2` 原生 continuation 以及独立双栈双上下文抢占实验实测确认：`time_idx=14 -> 500ms`、触发菜单值 `0 -> 1` 归一而 `1/2` 原样透传（零覆写）、CP 接收器配对在离线仿真中覆盖 `0x11 / 0x21 / 0x41` 且拒绝无效态、950ms→800ms 钳位、`fastoff`、`raw_pressure_owner`、低址跳板 ABI、官方 VDF 虚调用 `this` 指针（`r0 == 0x010F5480` → 写 `0x010F5484`）、IPC 成功/失败抢占回包隔离、正常提前路径 `job@stage=[6]`、门关闭回退保留上游 `finish=2, job=2, job@stage=[4, 6]`、首次读槽后 / `device_state_getter` 前 / `vtbl+0x1C` 后 / `RESERVED` 内抢占均保持 `VDF=1, job=1`、CAS 前实时 `cp_pool_allocate_clear` 重分配零旧槽污染且新帧正常完成、普通非预拍帧保持原生路径，以及补丁内 `frame` 零越界读（`UC_HOOK_MEM_READ` 实测）。
   - 完整候选固件构建（`dev/firmware/build.py`，含 `e2fsck`、`WBI2 -> WBI3` 单字节审计与 `0x39354E..0x393562` 守卫校验）：通过独立预拍、预拍+外观+FL23、预拍+外观+FL23+竖屏+白平衡+默认声音（`--sound`）三组全量构建。
@@ -200,11 +200,28 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
   - 卡刷和冷启动正常。
   - 菜单位于「拍摄 → 拍摄模式 → 预拍摄设置」，只有开/关。
   - 必须同时满足连拍（Hi+、Hi、Mid、Lo 任一档）和电子快门才能开启；开启后退出菜单仍保持“开”，说明开启路径正常。
-  - **故障**：Hi 档 + 电子快门 + JPEG 下可以打开预拍摄；半按快门时（没有全按）已经进入预拍，能听到随连拍节奏的机身内部哔哔声（Hi+ 半按时也有，Hi 节奏更慢），随后画面卡住花屏、HUD 全部消失，按键和电源开关都没有反应，存取灯持续闪烁，只能取出电池恢复。取电池后正常开机。说明开启路径在 Hi 档正常，故障发生在半按后的缓存路径。以下结果只在 Hi+ 下成立。
+  - **故障**：Hi 档 + 电子快门 + JPEG 下可以打开预拍摄；半按快门时（没有全按）已经进入预拍，能听到随连拍节奏的机身内部哔哔声（Hi+ 半按时也有，Hi 节奏更慢），随后画面卡住花屏、HUD 全部消失，按键和电源开关都没有反应，存取灯持续闪烁，只能取出电池恢复。取电池后正常开机。说明开启路径在 Hi 档正常，故障发生在半按后的缓存路径。Lo 档（2026-12-22）刚半按就卡住，表现相同。以下结果只在 Hi+ 下成立。
   - 改回机械快门时自动变为“关”，没有异常，说明关闭路径正常。
   - AF-C 下只半按后松开不保存照片；半按后全按一次保存 5 张，与 500ms 窗口吻合。这是【推断】，还没有用计时方法确认这些照片包含全按之前的画面。
   - 触发方式不可设置，只能半按触发。“AF w/ Shutter”为“开”时，半按总会触发，所以 `0x5CA` 的实际值仍未确定。
-- **未验证（实机）**：Mid 和 Lo 档；Hi 档的卡死原因；用计时方法确认全按前的画面、两种松键顺序、长时间半按发热/功耗、AF-ON 键是否触发（菜单不可设置）、门关闭场景成片、切到视频或 S&Q 的自动关闭、断电重启后的开关状态、RAW / RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及半按静音和全按时电子快门自定义声音的实机听感与并发流畅度。
+- **未验证（实机）**：Mid 档；E1 是否修复 Hi/Lo 卡死；用计时方法确认全按前的画面、两种松键顺序、长时间半按发热/功耗、AF-ON 键是否触发（菜单不可设置）、门关闭场景成片、切到视频或 S&Q 的自动关闭、断电重启后的开关状态、RAW / RAW+JPEG / 压缩 RAW / 不同卡速与镜头组合，以及半按静音和全按时电子快门自定义声音的实机听感与并发流畅度。
+
+### 非 Hi+ 档位适配（E1，待实机验证）
+
+**问题**：21 处 CP 补丁点里，只有 2 处依赖 Hi+ 下观察到的帧字段快照：红灯过滤 `precache_exposure_filter`（`0x00B17422`）和阶段 4 提前完成 `cp_capture_done_token`（`0x00B15EA0`）。两处都调用 `pc_is_precache_frame()`。旧判断要求 `mode_flag`、`+0xBB4`、`+0x9ED`、`+0x5C10`、`+0x6078`、`+0x617C` 全部等于上游在 Hi+ 下记录的值。其他补丁点只依赖与档位无关的状态（IPC 状态机、`G+0xF0/F1`、`capture_type == 2`、RAW 池权重、配对位）。
+
+**已排除的方向**（静态分析）：
+
+- 档位只经 AP `SET_DRIVE_MODE` 消息的 `msg[9]` 传到 CP（`0x00354A5C` 写 `CAM+0x120/+0x124/+0x128`）。帧数字段在四档都是 0，VDF 状态 `0x01A3AB08` 和模式值在四档相同，所以 hook 的前置条件在非 Hi+ 档同样成立。
+- 队列控制器（`TimeshiftQueueController`，`0x0047A0C4..0x0047A418`）按时间裁剪。500ms 窗口下档位越慢，帧数越少、驻留越长，时序更宽松，不能解释“只有 Hi+ 正常”。序列选择器的 system 值只在启动时写入，与档位无关。
+
+**E1 修改**：`pc_is_precache_frame()` 保留 Hi+ 快照条件，另加一个“或”分支：`stage == 4 && capture_type == 2 && +0x5C10 == 0 && +0x66EC == -1`。
+
+- `capture_type == 2 && [frame+0x66EC] == -1` 是索尼原生代码自己判断“未提交预拍帧”的条件（`0x00B180E4`、静音守卫 `0x0049B558`）。`+0x66EC` 在帧初始化（`0x00B0C782`）时为 `-1`，只在全局提交标志置位后由 `0x0049AA54` 写入序号，与档位无关。
+- `SelectSequence_Timeshift`（`0x0048335C`）把 `+0x5C10 != 0` 的帧分到其他序列，所以预拍帧的 `+0x5C10` 总是 0。
+- 保留旧条件的原因：Hi+ 全按后的帧已经带提交序号（`+0x66EC >= 0`）。只用新条件会改变已实机验证的 Hi+ 保存路径。加“或”分支后，Hi+ 下原来匹配的帧仍然全部匹配。
+
+**证据边界**：E1 只通过离线检查（C 单测覆盖新分支、Unicorn 覆盖非 Hi+ 帧在 `+0x66EC == -1` 时走阶段 4 提前完成且阶段 6 只发一次 job、`+0x66EC == 0` 时走原生路径、红灯过滤只对语义匹配帧跳过通知）。哪个快照字段在非 Hi+ 档不匹配，没有证明。E1 是否修复卡死，只能实机确认。建议测试顺序：Hi+ 回归 → Lo（半按即卡死，信号最快）→ Hi → Mid；遇到卡死立即停止。
 
 ### 上游已知问题对照
 
@@ -214,7 +231,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | --- | --- | --- |
 | 实机结论只适用于上游的“研究组合”；“官方 2.01 输入路线”未在机身安装测试 | 未测 | 本 fork 基于官方 2.01 输入，上游的实机结论不能直接套用。本 fork 自己的实机结果见上文 |
 | 电子快门 + Hi+ + 仅 JPEG / 仅未压缩 RAW：取消、保存、再次取消、红灯、回放 | 通过 | Hi+ 仅 JPEG 的取消和保存正常（计时确认未做）；RAW 未测 |
-| **其他连拍档** | 未验证 | **Hi 档半按时卡死**（需取电池）；Mid、Lo 未测。目标是支持全部四档，原因正在离线分析 |
+| **其他连拍档** | 未验证 | **Hi、Lo 档半按时卡死**（需取电池）；Mid 未测。目标是支持全部四档。E1 修改待实机验证（见上节） |
 | 机械快门 | 未验证 | 原厂菜单不允许在机械快门下开启，改回机械快门会自动关闭 |
 | RAW+JPEG、压缩／无损压缩 RAW | 未验证 | 未测 |
 | 不同镜头／存储卡 | 未验证 | 未测 |
@@ -223,7 +240,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | 800ms 是配置上限；不能用张数代替时间测量 | 限制 | 同样适用。记录时间在菜单中不可设置 |
 | 长时间缓存、发热、卡速压力、功耗 | 未测 | 未测 |
 | 旧版切视频/S&Q 时花屏卡死；v0.3.0 修复研究基线的 Movie 元数据跳转（官方输入没有这处跳转） | 研究组合已修复 | 本 fork 走官方输入路线；切到视频/S&Q 的行为未实机测试 |
-| 更早的屏幕／取景器（EVF/LCD）切换故障，触发条件未确认 | 未确认 | 未测。Hi 档半按卡死和它是否同类，未知 |
+| 更早的屏幕／取景器（EVF/LCD）切换故障，触发条件未确认 | 未确认 | 未测。Hi/Lo 档半按卡死和它是否同类，未知 |
 | 没有通用门控／恢复工具 | 限制 | 有 USB 版本准备和恢复包流程（见[固件更新原理](firmware-update.md)）；相机无法开机时没有工具 |
 
 ---

@@ -128,6 +128,7 @@ static void read_frame_meta(uint32_t stage, uintptr_t frame, pc_frame_meta_t *ou
     out->field_5c10 = rd_u32(frame + 0x5C10U);
     out->field_6078 = rd_u32(frame + 0x6078U);
     out->field_617c = rd_u32(frame + 0x617CU);
+    out->capture_index = rd_u32(frame + 0x66ECU);
 }
 
 /* Public C hook entry points invoked by thin cp_stubs.S adapters. */

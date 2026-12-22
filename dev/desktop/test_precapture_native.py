@@ -1077,6 +1077,50 @@ def test_cp_vdf_handle_reallocation_before_cas_never_pollutes_new_frame():
     assert vdf_calls == [dev_addr] and job_calls == [handle_va]
 
 
+def _write_non_hiplus_frame(h, handle_va, frame_va, *, stage, tag, capture_index):
+    """Frame whose fields fail the Hi+ snapshot (mode/bb4/6078 differ) but carry Sony's marker."""
+    _write_precache_handle(h, handle_va, frame_va, stage=stage, tag=tag)
+    h.uc.mem_write(frame_va + 0x210, struct.pack('<I', 2))
+    h.uc.mem_write(frame_va + 0xBB4, struct.pack('<I', 4))
+    h.uc.mem_write(frame_va + 0x6078, struct.pack('<I', 0))
+    h.uc.mem_write(frame_va + 0x66EC, struct.pack('<I', capture_index & 0xFFFFFFFF))
+
+
+def test_cp_semantic_buffer_frame_marker_covers_non_hiplus_speeds():
+    """E1: buffer-only type-2 frames (+0x66EC == -1) get the lamp filter and VDF early path at any speed."""
+    compiled = compile_precapture()
+    h, dev_addr, vdf_calls, job_calls = _setup_vdf_harness(compiled['cp'], install_stock_continuation=True)
+    h.uc.mem_map(h.SCRATCH + 0x10000, 0x10000)
+    frame = h.SCRATCH + 0x1000
+
+    # 1. Buffer-only frame: Stage 4 early finish once, Stage 6 publishes the job once.
+    handle = 0x01A31F4C + 40 * 68
+    _write_non_hiplus_frame(h, handle, frame, stage=4, tag=0x4040, capture_index=-1)
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle}) == 0
+    assert vdf_calls == [dev_addr] and job_calls == []
+    h.uc.mem_write(handle + 0x20, struct.pack('<I', 6))
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle}) == 0
+    assert vdf_calls == [dev_addr] and job_calls == [handle] and h.job_stages == [6]
+
+    # 2. Committed frame (+0x66EC >= 0) with the same fingerprint keeps the native path at Stage 4.
+    vdf_calls.clear()
+    job_calls.clear()
+    h.job_stages.clear()
+    handle_c = 0x01A31F4C + 41 * 68
+    _write_non_hiplus_frame(h, handle_c, frame, stage=4, tag=0x4141, capture_index=0)
+    assert h.run(h.veneers['cp_capture_done_token'], regs={UC_ARM_REG_R0: handle_c}) == 0
+    assert vdf_calls == [dev_addr] and job_calls == [handle_c] and h.job_stages == [4]
+
+    # 3. Lamp filter: suppress the stock early write notification only for the buffer-only frame.
+    resumed = []
+    h.hooks[h.native_addrs['lamp_resume']] = lambda hh: (resumed.append(1), hh.uc.reg_write(UC_ARM_REG_PC, hh.STOP | 1))
+    for capture_index, expect_resume in ((-1, []), (0, [1])):
+        resumed.clear()
+        _write_non_hiplus_frame(h, handle, frame, stage=4, tag=0x4242, capture_index=capture_index)
+        h.run(h.veneers['precache_exposure_filter'], regs={UC_ARM_REG_R0: handle}, stop_at=h.STOP)
+        assert resumed == expect_resume, f'66EC={capture_index}: stock resume {resumed}'
+
+
 def test_cp_frame_null_and_alignment_guards_before_dereference():
     """Finding 8 & 12: Patch code must never dereference null or non-4-byte-aligned frame pointers."""
     compiled = compile_precapture()

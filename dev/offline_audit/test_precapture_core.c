@@ -194,6 +194,11 @@ static void test_raw_pressure_and_frame_meta(void) {
     assert(pc_request_cap_mode(0x17U, 1U) == 0x17U);
     assert(pc_request_cap_mode(PC_CAP_MODE_CONT_21, 1U) == PC_CAP_MODE_CONT_21);
     assert(pc_request_cap_mode(PC_CAP_MODE_CONT_21, 0U) == PC_CAP_MODE_CONT_21);
+
+    /* CapMode-1 Lo row: Sony's own interval when present, else the 333 ms spec value. */
+    assert(pc_lo_interval_ms(0U) == PC_LO_CONT_INTERVAL_MS);
+    assert(pc_lo_interval_ms(320U) == 320U);
+    assert(PC_LO_CONT_INTERVAL_MS == 333U);
 }
 
 static void test_tokens_pairs_and_fastoff(void) {

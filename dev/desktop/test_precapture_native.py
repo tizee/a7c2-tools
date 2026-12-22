@@ -1203,3 +1203,28 @@ def test_cp_capmode_fold_routes_lo_precapture_through_capmode_1():
         assert h.uc.reg_read(UC_ARM_REG_SP) == sp0
         assert [h.uc.reg_read(r) for r in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R6)] == \
             [0x1111, 0x2222, 0x3333, ctx]
+
+
+def test_cp_lo_interval_fills_capmode1_speed2_row():
+    """CapMode-1 interval switch 0x004A0370 has no speed-2 (Lo) row: the stock branch logs
+    FATAL and returns 0 (free-running). The hook returns Sony's Lo table entry
+    0x0110F5E8[r6][r5] when present, else the 333 ms spec interval, and resumes at 0x004A0306.
+    """
+    compiled = compile_precapture()
+    h = CPHarness(compiled['cp'])
+    resume = 0x004A0306
+    h.uc.mem_map(_align_down(resume), 0x1000)
+    h.uc.mem_map(0x0110F000, 0x1000)
+    h.uc.mem_map(0x01AC5000, 0x1000)
+    native_ms = 0x01AC56DE
+    h.uc.mem_write(native_ms, struct.pack('<H', 320))
+    h.uc.mem_write(0x0110F5E8, struct.pack('<II', native_ms, 0))      # row 0: col 0 set, col 1 empty
+    cases = ((0, 0, 320), (0, 1, 333), (2, 1, 333), (3, 0, 333))
+    for row, col, expect in cases:
+        sp0 = h.STACK + 0xE000
+        regs = {UC_ARM_REG_R6: row, UC_ARM_REG_R5: col, UC_ARM_REG_R1: 0x1111, UC_ARM_REG_R2: 0x2222, UC_ARM_REG_R3: 0x3333}
+        r0 = h.run(h.veneers['cp_lo_interval'], regs=regs, stop_at=resume)
+        assert r0 == expect, f'row {row} col {col}'
+        assert h.uc.reg_read(UC_ARM_REG_SP) == sp0
+        assert [h.uc.reg_read(r) for r in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R5, UC_ARM_REG_R6)] == \
+            [0x1111, 0x2222, 0x3333, col, row]

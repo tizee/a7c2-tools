@@ -46,7 +46,7 @@
 CP 虚拟地址空间 (cpapp-b.bin, VA = file_offset + 0x00108000)
 ├── 0x00128000..0x00C2FFB0   原生 .text + 保留尾隙 (RETAINED_TEXT_LEN = 0xB07FB0)
 │   ├── 0x00C2F590..0x00C2F5D8   fixed_looks 9×8B 低址跳板
-│   ├── 0x00C2FD00..0x00C2FD98   precapture 19×8B 低址跳板 (槽位上限 0xC2FD00..0xC2FEE0 = 480B)
+│   ├── 0x00C2FD00..0x00C2FDA0   precapture 20×8B 低址跳板 (槽位上限 0xC2FD00..0xC2FEE0 = 480B)
 │   ├── 0x00C2FEF0..0x00C2FEF8   fixed_looks PROFILE_CHANGE_VENEER
 │   └── 0x00C2FF10..0x00C2FF18   fixed_looks CHECKER
 ├── 0x01208B80..0x01209B44   原属 FL2/FL3 曲线、NATIVE_TABLE、ROOT_VA（预拍摄零触碰）
@@ -68,7 +68,7 @@ AP 虚拟地址空间 (lib/appFw.so, PT_LOAD #0 file_offset == VA)
 
 ### 为什么需要低址跳板（Veneer）与类型化函数指针
 
-1. **原厂代码 → `A7_FIXED`（19 个分支 hook）**：ARM Thumb-2 `b.w` / `bl` 立即跳转范围仅 `±16 MiB`，而 `0x0045xxxx..0x00B1xxxx` 到 `0x02701000` 跨越约 22–35 MiB。因此每个 hook 跳到 `0x00C2FD00+` 的 8 字节跳板 `ldr.w pc, [pc, #0]; .word target|1`，**不破坏 `lr`、`r0..r12` 或状态标志**。
+1. **原厂代码 → `A7_FIXED`（20 个分支 hook）**：ARM Thumb-2 `b.w` / `bl` 立即跳转范围仅 `±16 MiB`，而 `0x0045xxxx..0x00B1xxxx` 到 `0x02701000` 跨越约 22–35 MiB。因此每个 hook 跳到 `0x00C2FD00+` 的 8 字节跳板 `ldr.w pc, [pc, #0]; .word target|1`，**不破坏 `lr`、`r0..r12` 或状态标志**。
 2. **函数指针表 → `A7_FIXED`（3 处表项）**：`0x00E77B5C`、`0x010FC670`、`0x010FC684` 是完整 32 位指针，直接写入 `symbol_va | 1`，零跳板开销。
 3. **`A7_FIXED` → 原厂 CP 函数**：`cp_hooks.c` 通过类型化函数指针（最低位为 1 的 Thumb VA）调用原生函数，编译器直接生成 `movw/movt + blx`，彻底消除 `ld.lld` 跨 16 MiB `R_ARM_CALL` 非 `STT_FUNC` 互操作告警。
 4. **WBI 处理**：全部 AP 修改仅写入 `nflasha15` 内的 `appFw.so`，由 `firmwarewbi.py` 将 `nflasha5` 第 3 字节从 `WBI2` 改为 `WBI3` 令旧休眠快照失效，不再维护任何 `nflasha5` 副本补丁。
@@ -118,6 +118,7 @@ AP (appFw.so, AArch64 Linux)                       CP (cpapp-b.bin, Cortex-A9 RT
   2. **统一所有权与上游回退语义保真**：`cp_hooks.c` 仅读取一次 `stage` 与 4 字节对齐非空 `frame` 快照，不再重复读 `handle`；阶段 4 满足提前条件时经 `pc_vdf_step_stage4()` 原子执行 `EMPTY@epoch -> RESERVED`（仅阶段 6 发布 job）；若阶段 4 不满足提前条件（如 VDF gate 关闭）则仅做只读所有权与纪元校验，保持 `EMPTY@epoch` 不变并走原生完成，保留上游「阶段 4 与阶段 6 各自走一次原生完成」的语义；阶段 6 经 `pc_vdf_step_stage6()` 对 `READY -> CONSUMED`（跳过 VDF 发 job）、`RESERVED -> HANDOFF`（委托阶段 4 补发 job）、`EMPTY@epoch -> CONSUMED`（阻止迟到阶段 4 重复 VDF）；普通非预拍帧（`capture_type != 2`）不触碰令牌槽，保持原生行为。**有意差异说明**：若阶段 6 在被打断的阶段 4 回退事件执行前已抢先取得 `CONSUMED` 并完成原生 `finish + job`，随后恢复的阶段 4 回退回调会被有意丢弃（`finish=1, job=1, job@stage=[6]`），避免在阶段 6 已发布 job 之后再补跑一次 `finish`（上游在同样并发时序下会执行两次）。
 - **`precache_exposure_filter`（`0x00B17422`）**：复用同一纯函数 `pc_is_precache_frame()` 抑制预缓存帧触发存取红灯。阶段 4 提前完成（`cp_capture_done_token`）也用这个函数判断。判断条件见下文「非 Hi+ 档位适配（E2）」。
 - **`cp_capmode_fold`（`0x0047511C`）**：在拍摄开始处、紧挨原厂自己的 CapMode 折叠（`0x21 → 1`、`2 → 0x17`），把预拍请求（`ctx+0xD8F != 0`）的 Lo CapMode `0x1A` 改为 `1`，只改请求副本 `ctx+0x158`。详见下文「非 Hi+ 档位适配」。
+- **`cp_lo_interval`（`0x004A03E4`）**：补齐 CapMode 1 连拍间隔表缺失的 Lo 行（速度码 2），返回原厂 Lo 表 `0x0110F5E8` 的值，没有时返回 333ms。只有被折叠的 Lo 预拍请求会走到这一行。详见下文「Lo 间隔行」。
 - **`raw_pressure_owner`（`0x00B11F46`）**：在 `native_cp_prune` 之后检查 RAW 池压力，防止未压缩 RAW 长时间半按把缓冲打爆。
 - **`pair_mark` / `pair_stop_*` / `pair_fallback`（`0x00458AC4/E7C/EE2`, `0x00AE23DA`）**：用 64 位原子 CAS 维护 `(owner, bitmap[0..12])` 接收器配对状态，修复四核 SMP 并发竞争与松键后残余接收器泄漏。
 
@@ -252,7 +253,16 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
 | CapMode 1 | Hi+、Hi、Mid | 有（保留帧在阶段 6 再调用 VDF） | Hi、Mid 有自己的节奏；速度码 2 按 Hi+ 连续读出 |
 | CapMode 0x1A | Lo | 无（阶段 4 即完成，阶段 6 不调用 VDF） | 约 333ms |
 
-没有一条原厂管线同时具备两者。三次实机正好落在两边：3.12 在 0x1A 中先完成后删除 → 硬卡死；3.13 在 0x1A 中推迟完成 → 永远不完成、按键失效；3.15 改走 CapMode 1 → 能用，但按 Hi+ 节奏。流畅显示和节奏也是同一件事：Hi+ 连续读出、显示已拍画面；Hi/Mid 在两帧之间插入实时画面，所以每次拍摄黑屏一次。决定：保留 3.15 行为并在文档中说明“Lo + 预拍摄 ≈ Hi+”，不自造原厂没有的节奏或完成路径。
+原厂没有一条管线同时具备两者。三次实机正好落在两边：3.12 在 0x1A 中先完成后删除 → 硬卡死；3.13 在 0x1A 中推迟完成 → 永远不完成、按键失效；3.15 改走 CapMode 1 → 能用，但按 Hi+ 节奏。流畅显示和节奏也是同一件事：Hi+ 连续读出、显示已拍画面；Hi/Mid 在两帧之间插入实时画面，所以每次拍摄黑屏一次。一度决定保留 3.15 行为（Lo + 预拍摄 ≈ Hi+）；继续静态分析后找到了节奏的具体位置，见下节。
+
+**Lo 间隔行（L2，待实机验证）**：连拍间隔由 `0x004A0264`（`CaptureUtilityCommon.cpp`）计算，结果写入 `frame+0x9C0`（ms；CapUtil 以 `Set IntervalTime = %d(us)` 打印其 1000 倍，传给图像处理器时标为 `int_cont=%dms`）。
+
+- 先按 CapMode 查类别表 `0x00E76EFC`：CapMode 1 → 2，0x1A → 1（返回 0，原厂 Lo 的节奏另有来源）。
+- 类别 2、连拍（`frame+0x5C08 == 0`）时按 `frame+0x54`（0..3）分支：0 → 字节表 `0x0110F5A8`，1 → 半字表 `0x0110F5C8`，**2 → 记录 `FATAL CaptureUtilityCommon.cpp:0x44f` 后返回 0**，3 → 字节表 `0x0110F588`。这与速度码 Hi=0、Mid=1、Lo=2、Hi+=3 完全对应：CapMode 1 唯独缺 Lo 行，折叠后的 Lo 拿到间隔 0，即连续读出，所以实测为 Hi+ 节奏。【`frame+0x54` 为速度码是由分支布局与实机结果吻合推断，未追到写入点】
+- 同一函数的另一个分支（`0x004A0392`）对速度码 2 读取半字表 `0x0110F5E8`，说明原厂确有 Lo 间隔数据，只是没接到这一分支。
+- 钩子 `cp_lo_interval` 替换速度码 2 分支开头（`0x004A03E4`，`movw r0, #0xce1c`），用同样的行列索引（r6、r5）读取 `0x0110F5E8`，有值就返回原厂值，没有则返回 333ms（规格约 3 fps，原厂 Lo 实测 333ms），然后回到 `0x004A0306`。原厂 Lo 用 CapMode 0x1A，不会走到这一行，所以不需要额外条件。
+- 显示：CapUtil 在间隔代码旁有 `NextCapExclusion_Start() AfterView`、`asynclv fd1st/fd2nd` 字符串，推断两帧之间的空隙用于显示实时画面。Hi+ 间隔为读出时间，没有空隙，屏幕显示已拍画面；Hi/Mid 有空隙，每次拍摄都切换读出模式，所以黑屏一次。补齐 Lo 行后，Lo 预拍预计也会黑屏闪烁。【推断】
+- 离线：C 单测覆盖 `pc_lo_interval_ms()`；Unicorn 覆盖钩子返回原厂表值或 333ms、回到 `0x004A0306`，并保持 r1–r3、r5、r6 与栈平衡。
 
 **其他机型对照**（2026-12 检索，引用厂商帮助/手册或评测）：多数厂商把预拍限制在电子快门的高速连拍：Nikon Z8/Z9 的 Pre-Release Capture 只在 High-Speed Frame Capture+（C15/C30/C60/C120，JPEG）中可用；Fujifilm 的 Pre-Shot ES 只在电子快门 + CH 下可用，CL 不可用；Canon EOS R6 Mark II 的预拍只在约 30fps 的 RAW 连拍模式（电子快门）中提供。Sony α9 III（全局快门，仅电子快门）和 α1 II 在“Cont. Shooting”任一档都可以预拍（α9 III 的 Lo 最高 5fps，可设）；OM System OM-1 的 ProCap 有 5/10/15/20fps 档。这些机型是为预拍设计的新平台；A7C II 原厂从未提供预拍，其 Lo 管线也没有为预拍准备“保留后才完成”的路径。
 - 离线：C 单测覆盖 `pc_request_cap_mode()` 各分支；Unicorn 覆盖钩子桩在 0x1A + 预拍时写回 1、非预拍保持 0x1A、其他 CapMode 不变，并保持 r1–r3、r6 与栈平衡；官方 2.01 组合测试通过预像校验与 `Composition` 零冲突。

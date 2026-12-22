@@ -287,10 +287,18 @@ uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta) {
  * 2 -> 0x17) and only in the request copy. Lo's 0x1A is a CapMode-1 variant whose
  * stage-6 route never calls VDF, so a precapture request (the same ctx+0xD8F flag
  * that makes frame setup 0x004758AE mark frames type 2) is folded to 1. CapMode 1
- * has no Lo pacing: on hardware the folded Lo runs at the Hi+ pace (EXIF 108 ms at
- * 1/30 s, same as Hi+). Stock firmware has no Lo-rate precapture pipeline. */
+ * has no Lo row in its interval switch, so the folded Lo first ran at the Hi+ pace
+ * (EXIF 108 ms at 1/30 s); pc_lo_interval_ms() fills that row. */
 uint32_t pc_request_cap_mode(uint32_t cap_mode, uint32_t precapture_request) {
     return (cap_mode == PC_CAP_MODE_CONT_LO && precapture_request != 0U) ? PC_CAP_MODE_CONT : cap_mode;
+}
+
+/* The CapMode-1 interval switch in 0x004A0264 (CaptureUtilityCommon.cpp) has rows for
+ * speed codes 0/1/3 (Hi/Mid/Hi+) but logs FATAL and returns 0 (free-running) for 2 (Lo),
+ * so a folded Lo request ran at the Hi+ pace. Only folded Lo precapture requests reach
+ * that row; stock Lo uses CapMode 0x1A. */
+uint32_t pc_lo_interval_ms(uint32_t native_ms) {
+    return (native_ms != 0U) ? native_ms : PC_LO_CONT_INTERVAL_MS;
 }
 
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index) {

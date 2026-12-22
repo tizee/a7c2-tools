@@ -91,6 +91,10 @@ static uint8_t rd_u8(uintptr_t addr) {
     return *(const volatile uint8_t *)addr;
 }
 
+static uint16_t rd_u16(uintptr_t addr) {
+    return *(const volatile uint16_t *)addr;
+}
+
 static void wr_u8(uintptr_t addr, uint8_t val) {
     *(volatile uint8_t *)addr = val;
 }
@@ -403,6 +407,23 @@ uint32_t pc_cp_capmode_fold_impl(uintptr_t ctx) {
     uint32_t cap_mode = pc_request_cap_mode(rd_u32(ctx + 0x158U), rd_u8(ctx + 0xD8FU));
     wr_u32(ctx + 0x158U, cap_mode);
     return cap_mode;
+}
+
+#define CP_LO_INTERVAL_TABLE_VA 0x0110F5E8U   /* Sony's Lo row: u16 ms pointers [row][col] */
+#define CP_LO_INTERVAL_ROWS     4U
+#define CP_LO_INTERVAL_COLS     2U
+
+/* Speed-2 branch of the CapMode-1 interval switch (0x004A03E4); r6 = row, r5 = column,
+ * the same indices the Hi/Mid/Hi+ rows use. Returns the interval in ms. */
+uint32_t pc_cp_lo_interval_impl(uint32_t row, uint32_t col) {
+    uint32_t native_ms = 0U;
+    if (row < CP_LO_INTERVAL_ROWS && col < CP_LO_INTERVAL_COLS) {
+        uintptr_t entry = rd_u32(CP_LO_INTERVAL_TABLE_VA + (row * CP_LO_INTERVAL_COLS + col) * 4U);
+        if (entry != 0U) {
+            native_ms = rd_u16(entry);
+        }
+    }
+    return pc_lo_interval_ms(native_ms);
 }
 
 void pc_cp_pair_mark_impl(uint32_t owner, uint32_t slot) {

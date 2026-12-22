@@ -284,6 +284,20 @@ cp_capmode_fold:
     JUMP_THUMB 0x00475121
 .size cp_capmode_fold, .-cp_capmode_fold
 
+/* Hook 0x004A03E4 -> cp_lo_interval (speed-2 FATAL branch of the CapMode-1 interval
+ * switch; r6 = row, r5 = column; resumes at 0x004A0306 with r0 = interval ms) */
+.global cp_lo_interval
+.type cp_lo_interval, %function
+.thumb_func
+cp_lo_interval:
+    push {r1-r3, lr}
+    mov r0, r6
+    mov r1, r5
+    bl pc_cp_lo_interval_impl
+    pop {r1-r3, lr}
+    JUMP_THUMB 0x004A0307
+.size cp_lo_interval, .-cp_lo_interval
+
 /* Hook 0x00458AC4 -> pair_mark (r4=owner, r1=slot; tail-calls native_emit) */
 .global pair_mark
 .type pair_mark, %function

@@ -66,6 +66,9 @@ uint32_t pc_is_precache_frame(const pc_frame_meta_t *meta);
  * the CapMode-1 pipeline; every other request keeps its CapMode. */
 uint32_t pc_request_cap_mode(uint32_t cap_mode, uint32_t precapture_request);
 
+/* Lo interval in ms for the CapMode-1 interval switch: Sony's value when present. */
+uint32_t pc_lo_interval_ms(uint32_t native_ms);
+
 /* Convert native CP handle VA to 0..499 pool index without libcalls. */
 pc_status_t pc_token_slot_index(uint32_t handle_va, uint32_t *out_index);
 

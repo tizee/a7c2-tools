@@ -218,6 +218,9 @@ typedef struct {
 #define PC_CAP_MODE_CONT    1U
 #define PC_CAP_MODE_CONT_21 0x21U
 #define PC_CAP_MODE_CONT_LO 0x1AU
+/* Lo continuous interval (A7C II spec ~3 fps; stock Lo measured 333 ms). Used only when
+ * Sony's Lo interval table 0x0110F5E8 has no entry for the CapMode-1 row. */
+#define PC_LO_CONT_INTERVAL_MS 333U
 /* 0x00B19B90 returns 1 when (frame+0x617C & 7) != 0: classifier route 7, no stage-6 VDF. */
 #define PC_FRAME_617C_ROUTE7_MASK 7U
 

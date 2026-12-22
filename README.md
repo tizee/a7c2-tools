@@ -2,7 +2,7 @@
 
 # A7C II Tools (`tizee/a7c2-tools`)
 
-适用于 **Sony A7C II（ILCE-7CM2，官方固件 2.01）** 的独立维护固件定制与桌面工具仓库，基于上游 [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools)（`v3.11`）演进。支持本地卡刷固件生成、FL2／FL3、自定义创意外观（A7Look /2 与 LUT/DCP 转换）、快门声音、竖屏显示、自动白平衡优化、原厂功能恢复以及基于共享 `A7_FIXED` 底座的实验性预拍摄（Pre-Capture）集成。
+适用于 **Sony A7C II（ILCE-7CM2，官方固件 2.01）** 的独立维护固件定制与桌面工具仓库，基于上游 [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools)（`v3.11`）演进。支持本地卡刷固件生成、FL2／FL3、自定义创意外观（A7Look /2 与 LUT/DCP 转换）、快门声音、竖屏显示、自动白平衡优化、原厂功能恢复以及基于共享 `A7_FIXED` 底座的预拍摄（Pre-Capture）集成。
 
 [开发说明](docs/development.md) · [硬件架构参考](docs/architecture/hardware.md) · [预拍摄技术文档](docs/architecture/precapture.md) · [固件更新原理](docs/architecture/firmware-update.md) · [更新日志](docs/changelog.md) · [来源与许可](docs/notices.md)
 
@@ -43,7 +43,7 @@
 
 ---
 
-## 预拍摄（Pre-Capture）功能说明（实验功能）
+## 预拍摄（Pre-Capture）功能说明
 
 本 fork 在共享 `A7_FIXED` 底座上独立整合了面向 A7C II 2.01 的预拍摄功能（逆向研究致谢 [cjryrx/a7c2-precapture](https://github.com/cjryrx/a7c2-precapture)），可在静态照片连拍模式下于半按快门期间预先在机身 DRAM 中循环缓存电子快门连拍帧，全按快门时连同按下前的缓存帧一并写入存储卡。
 
@@ -70,11 +70,11 @@
 
 ### 如何构建包含预拍摄的固件
 
-- **桌面 GUI**：启动 `.venv/bin/python desktop.py` → 进入 **「本地修改官方固件」**（或安装向导第 1 步）→ 在「固件功能」中手动勾选 **「加入预拍摄（实验功能：500ms 默认／800ms 上限，支持半按／AF-ON 触发）」**（默认未勾选）。
-- **命令行 CLI**：在 `dev/firmware/build.py` 中附加 `--precapture`（见下方示例）。
+- **桌面 GUI**：启动 `.venv/bin/python desktop.py` → 进入 **「本地修改官方固件」**（或安装向导第 1 步）→ 在「固件功能」中确认 **「加入预拍摄（Hi+／Hi／Mid／Lo 四档连拍，半按快门触发，默认 500ms）」** 已勾选（默认勾选；不需要时可取消）。
+- **命令行 CLI**：在 `dev/firmware/build.py` 中附加 `--precapture`（见下方示例）。CLI 不默认开启。
 
 > [!NOTE]
-> **当前验证边界（部分实机验收）**：本功能已完成宿主机 C11 ASan/UBSan（100% 函数覆盖）、`Precapture.tla` + `PrecaptureVdf.tla` 双引擎（`warpspec` + `TLC`）形式化验证与突变测试、Unicorn ARMv7-A/AArch64 官方 continuation 及双上下文抢占仿真、以及官方 2.01 离线固件构建与 `WBI2 -> WBI3` / `e2fsck` 审计。
+> **验证范围**：在电子快门 + JPEG、四档连拍、短时半按下已实机验证，下列“仍待实机验收”的场景尚未测试。离线方面，本功能已完成宿主机 C11 ASan/UBSan（100% 函数覆盖）、`Precapture.tla` + `PrecaptureVdf.tla` 双引擎（`warpspec` + `TLC`）形式化验证与突变测试、Unicorn ARMv7-A/AArch64 官方 continuation 及双上下文抢占仿真、以及官方 2.01 离线固件构建与 `WBI2 -> WBI3` / `e2fsck` 审计。
 >
 > **已实机确认**（2026-12-21，3.12）：卡刷和冷启动正常；菜单开关和开启条件如上文所述；在 Hi+ 下，只半按后松开不误存，半按后全按保存 5 张；改回机械快门时自动关闭，没有异常。
 >

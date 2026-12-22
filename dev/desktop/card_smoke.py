@@ -4,7 +4,7 @@ import tempfile,zlib
 
 def run():
     from desktopapp import VERSION,firmwarelocal,firmwarefactory,sshupdates,startup,sshboot
-    assert VERSION=='3.11'and sshupdates.prepare_version_restore.__kwdefaults__['source_version']==VERSION
+    assert VERSION=='3.17'and sshupdates.prepare_version_restore.__kwdefaults__['source_version']==VERSION
     assert 'update_header_version=OFFICIAL_VERSION'in Path(firmwarefactory.__file__).read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='c2-card-contract-')as temp:
         path=Path(temp)/'target';path.write_bytes(b'BBBB')

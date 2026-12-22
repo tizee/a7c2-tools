@@ -54,9 +54,12 @@ def test_gui_precapture_option_and_sound_coexistence(tmp_path):
     with patch.object(window,'load_settings',return_value={}):
         view=window.Window()
     try:
-        # Default: precapture checkbox is present, enabled, and unchecked.
+        # Default: precapture checkbox is present, enabled, and checked with its note shown.
         assert hasattr(view,'local_precapture') and view.local_precapture.isEnabled()
-        assert not view.local_precapture.isChecked()
+        assert view.local_precapture.isChecked()
+        assert not view.local_precapture_note.isHidden()
+        assert view.firmware_args()['precapture'] is True
+        view.local_precapture.setChecked(False)
         assert view.local_precapture_note.isHidden()
         assert view.firmware_args()['precapture'] is False
 

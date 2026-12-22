@@ -11,7 +11,7 @@ def run(app,source,workspace,report,*,sound_both=False,sound_selection=None,look
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=False)
     output=workspace/'generated';job=workspace/'job';job.mkdir()
     arguments=dict(sony_firmware=str(Path(source).resolve()),workspace=str(output),
-        update_version='3.11',fl23=True,whitebalance=True,sound=True,ssh=True,
+        update_version='3.17',fl23=True,whitebalance=True,sound=True,ssh=True,
         custom_looks=True,vertical=True,precapture=False,voice_cleanup=True,
         automatic_identity=True,looks=[],custom_sound=None,preset_pack='default-six-v1')
     if look_dir:
@@ -45,7 +45,7 @@ def run(app,source,workspace,report,*,sound_both=False,sound_selection=None,look
         assert custom['selection']=='both' and custom['kinds']==[1,2,3,10,11,12,13,14,15]
     target=Path(result['candidate'])
     assert target==output/'BODYDATA.DAT' and target.stat().st_size>0
-    summary=dict(version='3.11',action='firmware_build',phase='SUCCEEDED',
+    summary=dict(version='3.17',action='firmware_build',phase='SUCCEEDED',
         signed=True,plaintext_readback=True,ssh=True,default_looks=6,icons=True,
         sound=True,vertical=True,firmware_bytes=target.stat().st_size,
         camera_io=False,screenshots=False,firmware_included_in_artifact=False)

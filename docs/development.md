@@ -499,7 +499,7 @@ Guest 控制通道需要 Unix socket，可用存放在 E 盘的 ext4 映像提�
 | `calibration/` | 编译器使用的 2.01 虚拟响应模型 |
 | `dev/desktop/` | 打包（`build.py`、`desktop.spec`、`prepare_assets.py`、`prepare_presets.py`、`profilepack.py`）与桌面测试 |
 | `dev/shutter_sound/`、`dev/vertical/`、`dev/usb/` | 测试、模拟器和研究工具 |
-| `dev/release/` | v2.x 命令行时代的发布脚本，以及 `check_publication.py` |
+| `dev/offline_audit/` | 原生 C 审计（`check_native.sh`）、TLA+ 模型、资源边界测试，以及仓库卫生检查 `check_publication.py`（本地链接、私有路径与密钥、UTF-8、Python 语法） |
 | `desktop-assets/`（忽略） | 仅用于发行的输入：默认六款、配对配置库、Windows／macOS 辅助程序 |
 | `build/`、`dist/`（忽略） | 缓存、私有证据和构建产物 |
 

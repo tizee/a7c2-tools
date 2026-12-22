@@ -126,7 +126,7 @@ PYTHONPATH=src:src/looks:src/desktopapp .venv/bin/python -m pytest \
   dev/desktop/test_firmware_features.py dev/desktop/test_fixed_bank_gamma.py \
   dev/desktop/test_precapture_native.py dev/desktop/test_precapture_integration.py \
   dev/offline_audit -q
-.venv/bin/python dev/release/check_publication.py
+.venv/bin/python dev/offline_audit/check_publication.py
 ```
 
 ---

@@ -8,7 +8,7 @@
 
 **DCP 来源：**理光 DCP 来自小红书 **爸总林先森**；富士 DCP 来自小红书 **门萨特里顿**。
 
-- **原始 DCP（18 款）**：机主提供，文件内容未修改，作为独立 Release 附件发布：[下载](https://github.com/QAQLeonard/a7c2-fl23-research/releases/download/v2.1/a7c2-dcp-profiles-2026-10-18.zip)。
+- **原始 DCP（18 款）**：机主提供，文件内容未修改，曾作为上游 v2.1 独立 Release 附件发布。该附件现已不可下载（2026-12-22 核对：上游 v2.1 Release 没有附件，原链接返回 404），本仓库不再分发。
   - **富士风格 11 款：**Provia、Velvia、Astia、Classic Chrome、Pro Neg Std、Pro Neg Hi、Eterna、Reala Ace、Classic Negative、Nostalgic Negative、Bleach Bypass。
   - **适配 Sony 的 Ricoh GR III 7 款：**Standard、Vivid、Positive Film、Negative Film、Monotone、Hard Monotone、Soft Monotone。
 - **安装包内的配对库（15 组）**：富士 11 款和理光彩色 4 款，每款的 DCP 与拟合生成的 `.a7look` 同名并排存放。黑白 3 款的拟合误差未达到收录标准，因此没有配对。

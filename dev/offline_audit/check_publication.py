@@ -1,4 +1,4 @@
-"""Check public links, publication privacy, UTF-8 and Python syntax."""
+"""Repository hygiene: local Markdown links, private markers (paths, keys), UTF-8 and Python syntax."""
 import ast,base64,hashlib,json,re,zipfile
 from pathlib import Path
 from urllib.parse import unquote
@@ -22,7 +22,10 @@ def main():
             if p.parent!=ROOT/'src/fl23/assets' and data!=(ROOT/'src/fl23/assets'/p.name).read_bytes():
                 errors.append('Runtime worker differs from the published FL23 worker: '+p.name)
             continue
-        if re.search(rb'[A-Z]:[\\/](?:Users|LeoClaw|a7c2-fl23)[\\/]',data,re.I) or re.search(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----[\r\n]',data):errors.append('Private marker: '+str(p.relative_to(ROOT)))
+        if (re.search(rb'[A-Z]:[\\/](?:Users|LeoClaw|a7c2-fl23)[\\/]',data,re.I) or
+                re.search(rb'(?<![\w.~])/(?:Users|home)/[A-Za-z0-9._-]+/',data) or
+                re.search(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----[\r\n]',data)):
+            errors.append('Private marker: '+str(p.relative_to(ROOT)))
         if p.suffix=='.md':
             text=data.decode('utf-8')
             if re.search(r'^#{1,6}(?!#)[^\s#]',text,re.M):errors.append('Malformed heading: '+str(p.relative_to(ROOT)))

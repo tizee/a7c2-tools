@@ -114,7 +114,7 @@ def main():
         subprocess.run(['chown','-R','leonard:leonard',str(mount)],check=True)
         environment=dict(os.environ,TMPDIR='/mnt/e/CodexData/tmp',SONY_TIMER_MODEL='1',
             QEMU_TIMEOUT_SECONDS='90',QEMU_TRACE_FLAGS='guest_errors,unimp',
-            QEMU_SYSTEM_DIR='/home/leonard/a7c2-vm-lab/a7c2-re/report/2026-10-17-qemu-native-camera/runtime/sources/qemu-11.1.2/build-sony-ui')
+            QEMU_SYSTEM_DIR=os.environ['QEMU_SYSTEM_DIR'])
         process=subprocess.run(['runuser','-u','leonard','--','env',*[k+'='+environment[k] for k in
             ('TMPDIR','SONY_TIMER_MODEL','QEMU_TIMEOUT_SECONDS','QEMU_TRACE_FLAGS','QEMU_SYSTEM_DIR')],
             'bash',str(profile),'4096',str(args.board),'1','1',str(probe)],capture_output=True,text=True,timeout=150)
